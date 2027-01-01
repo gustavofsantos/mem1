@@ -569,7 +569,8 @@ func newID(tx *sql.Tx) (string, error) {
 	}
 }
 
-// Get returns a memory and the ones it refers to, deleted or not.
+// Get returns a memory, the ones it refers to, deleted or not, and the ones that
+// refer to it.
 func (s *Store) Get(id string) (memory.Full, error) {
 	_, m, err := get(s.db, id)
 	if err != nil {
@@ -586,7 +587,8 @@ func (s *Store) Get(id string) (memory.Full, error) {
 		}
 		full.References = append(full.References, r)
 	}
-	return full, nil
+	full.ReferredBy, err = query(s.db, "WHERE deleted_at IS NULL AND instr(refs, ?) > 0 ORDER BY created_at DESC", id)
+	return full, err
 }
 
 // Notices returns what should be seen today without being searched for.

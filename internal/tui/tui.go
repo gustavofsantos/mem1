@@ -1,19 +1,24 @@
 // Package tui is the terminal interface for people.
 //
 // The screen is a stack of views. Opening something pushes a view and esc
-// pops it, so the one below is always as it was left. Every screen is one
-// header line with the path of the stack, the top view and one line of keys.
+// pops it, so the one below is always as it was left. Every screen is two
+// fields, the top view, a line that says what happened and a line of keys.
 package tui
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/gustavofsantos/mem1/internal/api"
 	"github.com/gustavofsantos/mem1/internal/client"
 	"github.com/gustavofsantos/mem1/internal/memory"
 )
@@ -33,19 +38,57 @@ func Run(c *client.Client, dir string) error {
 
 // view is one screen of the stack.
 type view interface {
-	title() string
+	header() [2]field
 	// load returns a command that reads again what the view shows.
 	load() tea.Cmd
 	// update handles a key. What the app has to do is the message: it happens
 	// before the next key, which may be there already. The command is for the
 	// background.
 	update(tea.KeyPressMsg) (tea.Msg, tea.Cmd)
+	// back undoes one step inside the view, if there is one, before esc leaves it.
+	back() bool
+	// deleted keeps the memory in sight, so that nothing moves, as deleted.
+	deleted(id string)
 	render(width, height int, th theme) string
+	// more says what is out of sight, after a render.
+	more(theme) string
+	// keys ends with esc, whose label is empty when it leaves the view.
 	keys() []key
 }
 
-// key is one action offered in the footer.
+// field is a line at the top of the screen.
+type field struct {
+	label, value string
+	quiet        bool
+	key          key                    // at the right
+	input        func(width int) string // what is being typed, in place of value
+}
+
+func (f field) render(width int, th theme, font lipgloss.Style) string {
+	if f.quiet {
+		font = th.dim
+	}
+	right := ""
+	if f.key.name != "" && width >= 50 {
+		right = hint(f.key, th)
+	}
+	label := f.label + strings.Repeat(" ", max(1, valueColumn-margin-len(f.label)))
+	value := ""
+	if f.input != nil {
+		value = f.input(width - 2*margin - len(label))
+	} else {
+		value = font.Render(f.value)
+	}
+	return columns(width, th.label.Render(label)+value, right)
+}
+
+// key is one action offered at the bottom of the screen.
 type key struct{ name, label string }
+
+// Each key has its own place, whatever else the screen offers.
+var places = map[string]int{"enter": 4, "a": 4, "e": 17, "c": 30, "s": 30, "d": 45, "?": 58, "esc": 67}
+
+func hint(k key, th theme) string { return th.text.Render(k.name) + " " + th.dim.Render(k.label) }
 
 // Messages that views send to the app.
 type (
@@ -53,14 +96,16 @@ type (
 	edit    struct{ draft draft }
 	remove  struct{ id string }
 	retry   struct{ draft draft }
+	copied  struct{ id string }
 	changed struct{} // something was written, here or by an agent
 	// loaded carries the result of a load. Running it in the update loop is
 	// what makes it safe to change the view.
 	loaded struct{ apply func() }
 	// removed, edited and saved report how an action ended.
 	removed struct {
-		id  string
-		err error
+		id   string
+		refs int // memories that refer to it
+		err  error
 	}
 	edited struct {
 		draft draft
@@ -102,17 +147,23 @@ type app struct {
 	stack         []view
 	width, height int
 	theme         theme
-	undo          string // id of the last deletion, while it can be undone
-	unlock        func() // lets agents change the memory in the editor again
-	busy          bool   // a draft or a deletion is not finished, one at a time
-	notice        string // why the last action failed, until the next key
+	undo          []string // ids of the deletions that can be undone
+	refs          int      // memories that refer to the last one
+	help          bool     // all the keys are on screen
+	unlock        func()   // lets agents change the memory in the editor again
+	busy          bool     // a draft or a deletion is not finished, one at a time
+	// What the last action did, or why it failed, until the next key.
+	info, notice string
 }
 
 func newApp(c *client.Client, dir string) *app {
-	return &app{client: c, dir: dir, theme: newTheme(nil, nil), unlock: func() {}, stack: []view{newList(c, "")}}
+	return &app{client: c, dir: dir, theme: newTheme(nil, nil), unlock: func() {}, stack: []view{newList(c, api.Log(dir))}}
 }
 
 func (a *app) top() view { return a.stack[len(a.stack)-1] }
+
+// list is the first screen, below all the others.
+func (a *app) list() *listView { return a.stack[0].(*listView) }
 
 func (a *app) Init() tea.Cmd {
 	return tea.Batch(tea.RequestForegroundColor, tea.RequestBackgroundColor, a.top().load())
@@ -130,8 +181,8 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.press(msg)
 
 	case tea.PasteMsg:
-		if f, ok := a.top().(*findView); ok {
-			return a, f.paste(msg)
+		if a.list().typing && len(a.stack) == 1 {
+			return a, a.list().typed(msg)
 		}
 
 	case loaded:
@@ -139,37 +190,52 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case changed:
 		return a, a.top().load()
 	case push:
-		a.stack, a.undo = append(a.stack, msg.view), ""
+		a.stack, a.undo = append(a.stack, msg.view), nil
 		return a, msg.view.load()
 
 	case remove:
-		if a.busy || msg.id == a.undo {
+		if a.busy {
 			return a, nil // the key was pressed twice
 		}
 		a.busy = true
-		return a, func() tea.Msg { return removed{msg.id, a.client.Delete(msg.id, memory.Me)} }
+		return a, func() tea.Msg {
+			m, err := a.client.Get(msg.id)
+			if err == nil {
+				err = a.client.Delete(msg.id, memory.Me)
+			}
+			return removed{msg.id, len(m.ReferredBy), err}
+		}
 	case removed:
 		a.busy = false
 		if msg.err != nil {
 			a.notice = msg.err.Error()
 			return a, nil
 		}
-		a.undo = msg.id
+		a.undo, a.refs = append(a.undo, msg.id), msg.refs
+		for _, v := range a.stack {
+			v.deleted(msg.id)
+		}
 		if t, ok := a.top().(*memoryView); ok && t.id == msg.id {
 			return a, a.pop()
 		}
 		return a, a.top().load()
 	case restored:
 		if msg.err != nil {
-			a.notice, a.undo = msg.err.Error(), msg.id // it can be tried again
+			a.notice, a.undo = msg.err.Error(), append(a.undo, msg.id) // it can be tried again
 		}
 		return a, a.top().load()
+
+	case copied:
+		a.info = "Copied " + msg.id
+		// One of them reaches the clipboard: the terminal, which also works over
+		// ssh, or a command of the system.
+		return a, tea.Batch(tea.SetClipboard(msg.id), func() tea.Msg { clipboard.WriteAll(msg.id); return nil })
 
 	case edit:
 		if a.busy {
 			return a, nil
 		}
-		a.undo = ""
+		a.undo = nil
 		cmd, err := msg.draft.open(filepath.Join(a.dir, "drafts"))
 		if err != nil {
 			a.notice = err.Error()
@@ -212,29 +278,53 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if onProblem {
 			a.stack = a.stack[:len(a.stack)-1]
 		}
-		// Keep what was just written in sight.
-		if v, ok := a.top().(*listView); ok {
-			v.rows.want = msg.id
-		}
+		a.list().rows.want = msg.id // keep what was just written in sight
 		return a, a.top().load()
 	}
 	return a, nil
 }
 
 func (a *app) press(msg tea.KeyPressMsg) tea.Cmd {
-	a.notice = ""
-	switch msg.String() {
-	case "ctrl+c":
+	a.info, a.notice = "", ""
+	k, help := msg.String(), a.help
+	a.help = false
+	typing := a.list().typing && len(a.stack) == 1
+	_, onProblem := a.top().(*problemView)
+	switch {
+	case k == "ctrl+c":
 		return tea.Quit
-	case "esc":
-		a.undo = ""
+	case help && (k == "esc" || k == "?"):
+		return nil
+	case k == "esc":
+		if a.top().back() {
+			return nil
+		}
+		a.undo = nil
 		return a.pop()
-	case "ctrl+z":
-		if id := a.undo; id != "" {
-			a.undo = ""
+	case typing:
+	case k == "ctrl+z":
+		if n := len(a.undo); n > 0 {
+			id := a.undo[n-1]
+			a.undo, a.refs = a.undo[:n-1], 0
+			a.list().rows.want = id
 			return func() tea.Msg { return restored{id, a.client.Restore(id)} }
 		}
 		return nil
+	case onProblem:
+	case k == "?":
+		a.help = slices.ContainsFunc(a.top().keys(), func(k key) bool { return k.name == "?" })
+		return nil
+	case k == "f":
+		a.undo, a.stack = nil, a.stack[:1]
+		a.list().find()
+		return a.list().load()
+	case k == "a":
+		var c memory.Content
+		if tag := a.list().tag; tag != "" && len(a.stack) == 1 {
+			c.Fact = "#" + tag
+		}
+		_, cmd := a.Update(edit{draft{verb: "add", original: template(c)}})
+		return cmd
 	}
 	act, cmd := a.top().update(msg)
 	if act == nil {
@@ -263,7 +353,7 @@ func (a *app) save(d draft) tea.Cmd {
 func (a *app) View() tea.View {
 	v := tea.NewView("")
 	v.AltScreen = true
-	const chrome = 5 // header, rule, blank, blank, footer
+	const chrome = 5 // two fields, blank, what happened, keys
 	if a.width < 20 || a.height <= chrome {
 		v.SetContent(ansi.Truncate("too small", a.width, ""))
 		return v
@@ -273,73 +363,108 @@ func (a *app) View() tea.View {
 	// What went wrong is shown whole, as far as there is room for it.
 	var notice []string
 	if a.notice != "" {
-		notice = wrap(a.notice, width-2*len(margin))
+		notice = wrap(a.notice, width-2*margin)
 		notice = notice[:min(len(notice), a.height-chrome)]
 	}
-	lines := []string{
-		margin + a.header(width-2*len(margin)),
-		th.line.Render(strings.Repeat("─", width)),
-		"",
+	var help []string
+	if a.help {
+		help = a.keys(width)
 	}
 	height := a.height - chrome - max(0, len(notice)-1)
-	body := strings.Split(a.top().render(width, height, th), "\n")
-	body = body[:min(len(body), height)]
-	lines = append(lines, body...)
-	for range height - len(body) {
-		lines = append(lines, "")
+	help = help[:min(len(help), height)]
+	var lines []string
+	for _, f := range a.top().header() {
+		lines = append(lines, f.render(width, th, th.text))
 	}
 	lines = append(lines, "")
+	body := strings.Split(a.top().render(width, height-len(help), th), "\n")
+	lines = append(lines, body[:min(len(body), height-len(help))]...)
+	for len(lines) < 3+height-len(help) {
+		lines = append(lines, "")
+	}
+	lines = append(lines, help...)
 	for _, line := range notice {
-		lines = append(lines, margin+th.bad.Render(line))
+		lines = append(lines, columns(width, th.bad.Render(line), ""))
 	}
 	if notice == nil {
-		lines = append(lines, margin+a.footer(width-2*len(margin)))
+		lines = append(lines, columns(width, a.status(), a.top().more(th)))
 	}
+	lines = append(lines, a.footer(width))
 
 	left := strings.Repeat(" ", (a.width-width)/2)
 	v.SetContent(left + strings.Join(lines, "\n"+left))
 	return v
 }
 
-// header shows the path of the stack. When it does not fit, the oldest views
-// give way to an ellipsis.
-func (a *app) header(width int) string {
-	const maxCrumb = 24
-	separator := " " + iconNext + " "
-	var crumbs []string
-	for _, v := range a.stack {
-		crumbs = append(crumbs, ansi.Truncate(strings.Map(visible, v.title()), maxCrumb, "…"))
+// status says what the last action did, and how to take it back.
+func (a *app) status() string {
+	th := a.theme
+	switch {
+	case a.info != "":
+		return th.text.Bold(true).Render(a.info) + "   " + th.dim.Render("It goes in Refs, in another memory.")
+	case len(a.undo) == 0:
+		return ""
 	}
-	hidden := 0
-	plain := func() string {
-		path := strings.Join(crumbs[hidden:], separator)
-		if hidden > 0 {
-			path = "…" + separator + path
+	text := fmt.Sprintf("%d deleted", len(a.undo))
+	switch {
+	case a.refs == 1:
+		text += ", 1 memory refers to it"
+	case a.refs > 1:
+		text += fmt.Sprintf(", %d memories refer to it", a.refs)
+	}
+	return th.text.Bold(true).Render(text) + "   " + hint(key{"ctrl+z", "undo"}, th)
+}
+
+// keys draws every key there is.
+func (a *app) keys(width int) []string {
+	th := a.theme
+	const second = 40 // the column where the other half begins
+	lines := []string{strings.Repeat(" ", margin) + th.line.Render(strings.Repeat("─", max(0, width-2*margin))), ""}
+	pair := func(left, right string) {
+		left += strings.Repeat(" ", max(2, second-margin-ansi.StringWidth(left)))
+		lines = append(lines, columns(width, left+right, ""))
+	}
+	pair(th.label.Render("This memory"), th.label.Render("Everywhere"))
+	line := func(k key) string {
+		return th.text.Render(fmt.Sprintf("%-9s", k.name)) + th.dim.Render(k.label)
+	}
+	this := []key{{"enter", "open"}, {"e", "edit"}, {"c", "copy id"}, {"d", "delete"}}
+	everywhere := []key{{"f", "filter"}, {"a", "add"}, {"g", "show new memories"}, {"ctrl+z", "undo"}}
+	if len(a.stack) > 1 { // only the list waits to show them
+		everywhere = slices.Delete(everywhere, 2, 3)
+	}
+	for i := range this {
+		right := ""
+		if i < len(everywhere) {
+			right = line(everywhere[i])
 		}
-		return path
+		pair(line(this[i]), right)
 	}
-	for hidden < len(crumbs)-1 && ansi.StringWidth(plain()) > width {
-		hidden++
-	}
-	path, last := plain(), crumbs[len(crumbs)-1]
-	return ansi.Truncate(a.theme.dim.Render(strings.TrimSuffix(path, last))+a.theme.text.Bold(true).Render(last), width, "…")
+	return lines
 }
 
 func (a *app) footer(width int) string {
-	keys := a.top().keys()
-	if a.undo != "" {
-		keys = append(keys, key{"ctrl+z", "undo"})
+	var out string
+	for _, k := range a.top().keys() {
+		if k.name == "esc" {
+			switch {
+			case a.help:
+				k.label = "close"
+			case k.label != "":
+			case len(a.stack) == 1:
+				k.label = "quit"
+			default:
+				k.label = "back"
+			}
+		}
+		if at := places[k.name] - margin; width == maxWidth {
+			out += strings.Repeat(" ", max(0, at-ansi.StringWidth(out)))
+		} else if out != "" {
+			out += "   "
+		}
+		out += hint(k, a.theme)
 	}
-	leave := "back"
-	if len(a.stack) == 1 {
-		leave = "quit"
-	}
-	keys = append(keys, key{"esc", leave})
-	var parts []string
-	for _, k := range keys {
-		parts = append(parts, a.theme.text.Render(k.name)+" "+a.theme.dim.Render(k.label))
-	}
-	return ansi.Truncate(strings.Join(parts, "   "), width, "…")
+	return columns(width, out, "")
 }
 
 // isExit tells an editor that left with an error, such as :cq in Vim, from

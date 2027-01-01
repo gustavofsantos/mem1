@@ -1,7 +1,7 @@
 package tui
 
 import (
-	"regexp"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -13,19 +13,29 @@ import (
 	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-const margin = "  "
+// Every screen has the same columns: what stands out, in the margin; labels
+// and text; the values of the labels; and the same margin on the right.
+const (
+	margin      = 4
+	valueColumn = 17
+)
 
 // row is one thing that can be selected.
 type row struct {
-	id          string
-	level       memory.Importance // stands out at the start of the line above
-	left, right string            // line above the body; none when both are empty
-	icon        string            // hangs to the left of the body
-	title       string            // in bold, above the body
-	body        string
-	attached    bool // belongs to the row above, with no space between
-	quiet       bool // one line of a dense list, such as the tags
+	id      string // of a memory, or a tag after #
+	heading string // above the row, after an empty line
+	count   int    // next to the heading
+	memory  memory.Memory
+	block   func(width int, th theme, selected bool) []string // in place of one line
+	text    string                                            // one line, cut where it does not fit
+	matched []int                                             // runes of text that the filter found
+	right   string
 }
+
+func (r *row) isTag() bool { return strings.HasPrefix(r.id, "#") }
+
+// gone reports whether the row is only there so that the others do not move.
+func (r *row) gone() bool { return r.memory.Deleted }
 
 // rows is a list with one selected row, scrolled to keep it in sight.
 type rows struct {
@@ -35,7 +45,7 @@ type rows struct {
 	// Lines of the selected row that are out of sight, when it is taller
 	// than the screen.
 	above, below int
-	words        []string
+	hidden       int    // rows out of sight after the visible ones
 	want         string // id to select once it arrives
 }
 
@@ -56,7 +66,7 @@ func (r *rows) set(items []row) {
 
 func (r *rows) selectID(id string) bool {
 	r.cursor = max(0, min(r.cursor, len(r.items)-1))
-	// The same id can be there twice: as the memory and as its reference.
+	// The same id can be there twice: a memory can refer to one that refers to it.
 	if cur := r.current(); cur != nil && cur.id == id {
 		return true
 	}
@@ -74,6 +84,22 @@ func (r *rows) current() *row {
 		return nil
 	}
 	return &r.items[r.cursor]
+}
+
+// skip leaves a row that is gone for the next one, or else the one before.
+func (r *rows) skip() {
+	for i := r.cursor; i < len(r.items); i++ {
+		if !r.items[i].gone() {
+			r.cursor = i
+			return
+		}
+	}
+	for i := r.cursor - 1; i >= 0; i-- {
+		if !r.items[i].gone() {
+			r.cursor = i
+			return
+		}
+	}
 }
 
 // move handles the arrow keys and reports whether the key was one. They go
@@ -96,83 +122,162 @@ func (r *rows) move(key string) bool {
 	return true
 }
 
-func (r *rows) render(width, height int, th theme) string {
-	r.above, r.below = 0, 0
-	if height < 1 {
+// render draws the rows that fit. No row looks selected while the keys go
+// somewhere else.
+func (r *rows) render(width, height int, th theme, active bool) string {
+	r.above, r.below, r.hidden = 0, 0, 0
+	if height < 1 || len(r.items) == 0 {
 		return ""
 	}
-	var lines []string
-	first, last := 0, 0 // lines of the selected row
-	for i, item := range r.items {
-		if i > 0 && !item.attached && !item.quiet {
-			lines = append(lines, "")
+	// Only blocks have more than one line, so the others are not drawn to know
+	// where they are. There can be thousands.
+	starts := make([]int, len(r.items)+1)
+	blocks := map[int][]string{}
+	line := 0
+	for i := range r.items {
+		item := &r.items[i]
+		if item.heading != "" {
+			line++
+			if i > 0 {
+				line++
+			}
 		}
-		if i == r.cursor {
-			first = len(lines)
-		}
-		lines = append(lines, item.render(width, th, i == r.cursor, r.words)...)
-		if i == r.cursor {
-			last = len(lines)
+		starts[i] = line
+		line++
+		if item.block != nil {
+			blocks[i] = item.block(width, th, active && i == r.cursor)
+			line += len(blocks[i]) - 1
 		}
 	}
-	r.offset = max(min(first, last-height), min(r.offset, max(first, last-height)))
-	r.offset = max(0, min(r.offset, len(lines)-height))
+	total := line
+	first := starts[r.cursor]
+	last := first + 1
+	if block, ok := blocks[r.cursor]; ok {
+		last = first + len(block)
+	}
+	from := first
+	if r.items[r.cursor].heading != "" && height > 1 {
+		from-- // the heading comes into sight with its first row
+	}
+	r.offset = max(min(from, last-height), min(r.offset, max(from, last-height)))
+	r.offset = max(0, min(r.offset, total-height))
 	if last-first > height {
-		r.above, r.below = r.offset-first, last-height-r.offset
+		r.above, r.below = max(0, r.offset-first), max(0, last-height-r.offset)
 	}
-	return strings.Join(lines[r.offset:min(len(lines), r.offset+height)], "\n")
+
+	var lines []string
+	put := func(at int, text func() string) {
+		if at >= r.offset && at < r.offset+height {
+			for len(lines) < at-r.offset {
+				lines = append(lines, "")
+			}
+			lines = append(lines, text())
+		}
+	}
+	for i := range r.items {
+		item, at := &r.items[i], starts[i]
+		if at >= r.offset+height {
+			r.hidden++
+			continue
+		}
+		if item.heading != "" {
+			put(at-1, func() string { return heading(item.heading, fmt.Sprint(item.count), width, th) })
+		}
+		if block, ok := blocks[i]; ok {
+			for n, text := range block {
+				put(at+n, func() string { return text })
+			}
+			continue
+		}
+		put(at, func() string { return item.render(width, th, active && i == r.cursor) })
+	}
+	return strings.Join(lines, "\n")
 }
 
-func (r row) render(width int, th theme, selected bool, words []string) []string {
+func heading(name, count string, width int, th theme) string {
+	return columns(width, th.label.Render(name)+" "+th.dim.Render(count), "")
+}
+
+// columns places text at the left margin and, when it has room, at the right
+// one.
+func columns(width int, left, right string) string {
+	inner := max(0, width-2*margin)
+	right = ansi.Truncate(right, inner, "…")
+	if room := inner - ansi.StringWidth(right); right != "" {
+		left = ansi.Truncate(left, max(0, room-2), "…")
+		left += strings.Repeat(" ", max(0, room-ansi.StringWidth(left)))
+	} else {
+		left = ansi.Truncate(left, inner, "…")
+	}
+	return strings.Repeat(" ", margin) + left + right
+}
+
+// render draws the row in one line, as wide as the screen.
+func (r *row) render(width int, th theme, selected bool) string {
 	style := func(s lipgloss.Style) lipgloss.Style { return s }
 	if selected {
 		style = th.selected
 	}
-	inner := width - 2*len(margin)
 	pad := func(n int) string { return style(th.text).Render(strings.Repeat(" ", max(0, n))) }
-	line := func(s string) string { return pad(len(margin)) + s + pad(width-len(margin)-ansi.StringWidth(s)) }
+	right, mark := r.right, "  "
+	font, rightFont := th.text, th.dim
+	switch {
+	case r.gone():
+		font, right, rightFont = th.dim.Strikethrough(true), "deleted", th.bad
+	case r.isTag():
+	case level(r.memory) == memory.Critical:
+		mark = style(th.critical).Render("!!")
+	case level(r.memory) == memory.High:
+		mark = pad(1) + style(th.high).Render("!")
+	}
+	if mark == "  " {
+		mark = pad(2)
+	}
+	inner := max(0, width-2*margin)
+	right = ansi.Truncate(right, inner, "…")
+	room := inner - ansi.StringWidth(right)
+	if right != "" {
+		room = max(0, room-2)
+	}
+	text := ansi.Truncate(r.text, room, "…")
+	gap := inner - ansi.StringWidth(text) - ansi.StringWidth(right)
+	return pad(1) + mark + pad(1) + highlight(text, r.matched, style(font), style(th.match)) +
+		pad(gap) + style(rightFont).Render(right) + pad(margin)
+}
 
-	if r.quiet {
-		body := ansi.Truncate(r.body, inner-ansi.StringWidth(r.right)-2, "…")
-		gap := inner - ansi.StringWidth(body) - ansi.StringWidth(r.right)
-		return []string{line(style(th.text).Render(body) + pad(gap) + style(th.dim).Render(r.right))}
+// highlight draws text, with the runes that were found in another style.
+func highlight(text string, matched []int, font, found lipgloss.Style) string {
+	if len(matched) == 0 {
+		return font.Render(text)
 	}
-	var out []string
-	if r.left != "" || r.right != "" {
-		level := ""
-		switch r.level {
-		case memory.Critical:
-			level = style(th.bad.Bold(true)).Render("critical") + pad(2)
-		case memory.High:
-			level = style(th.accent).Render("high") + pad(2)
+	runes := []rune(text)
+	var b strings.Builder
+	at := 0
+	for _, i := range matched {
+		// A mark that combines with the letter before it stays with it.
+		end := i + 1
+		for end < len(runes) && unicode.Is(unicode.M, runes[end]) {
+			end++
 		}
-		// In a narrow terminal the right side stays, as far as it fits.
-		room := inner - ansi.StringWidth(level)
-		right := ansi.Truncate(r.right, room, "…")
-		left := ansi.Truncate(r.left, max(0, room-ansi.StringWidth(right)-2), "…")
-		gap := room - ansi.StringWidth(left) - ansi.StringWidth(right)
-		out = append(out, line(level+style(th.dim).Render(left)+pad(gap)+style(th.dim).Render(right)))
-	}
-	hang := ""
-	if r.icon != "" {
-		hang = r.icon + " "
-	}
-	hangWidth := ansi.StringWidth(hang)
-	write := func(text string, font lipgloss.Style) {
-		for _, text := range wrap(text, inner-hangWidth) {
-			out = append(out, line(style(th.dim).Render(hang)+paint(text, font, style(th.dim), style(th.accent), words)))
-			hang = strings.Repeat(" ", hangWidth)
+		if i < at || i >= len(runes) {
+			continue
 		}
-	}
-	if r.title != "" {
-		write(r.title, style(th.text).Bold(true))
-		if r.body == "" {
-			return out
+		if i > at {
+			b.WriteString(font.Render(string(runes[at:i])))
 		}
-		out = append(out, line(""))
+		b.WriteString(found.Render(string(runes[i:end])))
+		at = end
 	}
-	write(r.body, style(th.text))
-	return out
+	if at < len(runes) {
+		b.WriteString(font.Render(string(runes[at:])))
+	}
+	return b.String()
+}
+
+// clean makes text safe and short enough for one line. A tab would move what
+// comes after it.
+func clean(text string) string {
+	return strings.ReplaceAll(strings.Map(visible, strings.ReplaceAll(text, "\t", " ")), "\n", " ")
 }
 
 // wrap breaks plain text into lines. Styling after wrapping keeps every
@@ -185,10 +290,11 @@ func wrap(text string, width int) []string {
 
 // visible replaces control characters with a symbol. A draft can have them,
 // and they would act on the terminal instead of being seen. The ones that
-// change the direction of text reach past their line, so they are left out.
+// change the direction of text reach past their line, and terminals disagree on
+// where a zero-width space is, so they are left out.
 func visible(r rune) rune {
 	switch {
-	case unicode.Is(unicode.Bidi_Control, r):
+	case unicode.Is(unicode.Bidi_Control, r), r == '\u200b':
 		return -1
 	case r == '\n' || !unicode.IsControl(r):
 		return r
@@ -200,38 +306,52 @@ func visible(r rune) rune {
 	return unicode.ReplacementChar
 }
 
-// paint styles one line: tags are quiet, found words stand out.
-func paint(line string, text, dim, accent lipgloss.Style, words []string) string {
-	type span struct {
-		from, to int
-		style    lipgloss.Style
-	}
-	var spans []span
-	for _, s := range memory.TagSpans(line) {
-		spans = append(spans, span{s[0], s[1], dim})
-	}
-	for _, w := range words {
-		for _, m := range regexp.MustCompile(`(?i)`+regexp.QuoteMeta(w)).FindAllStringIndex(line, -1) {
-			spans = append(spans, span{m[0], m[1], accent})
-		}
-	}
-	sort.SliceStable(spans, func(i, j int) bool { return spans[i].from < spans[j].from })
+// paint draws one line of text with its tags quiet.
+func paint(line string, text, dim lipgloss.Style) string {
+	spans := memory.TagSpans(line)
+	sort.Slice(spans, func(i, j int) bool { return spans[i][0] < spans[j][0] })
 	var b strings.Builder
 	at := 0
 	for _, s := range spans {
-		if s.from < at {
-			continue
+		if s[0] > at {
+			b.WriteString(text.Render(line[at:s[0]]))
 		}
-		if s.from > at {
-			b.WriteString(text.Render(line[at:s.from]))
-		}
-		b.WriteString(s.style.Render(line[s.from:s.to]))
-		at = s.to
+		b.WriteString(dim.Render(line[s[0]:s[1]]))
+		at = s[1]
 	}
 	if at < len(line) {
 		b.WriteString(text.Render(line[at:]))
 	}
 	return b.String()
+}
+
+// plainFact is a fact as a list shows it, without tags: the ones at the end
+// are left out, and the others stay as words of the sentence.
+func plainFact(fact string) string {
+	text := fact
+	for {
+		spans := memory.TagSpans(text)
+		if len(spans) == 0 || spans[len(spans)-1][1] < len(text) {
+			break
+		}
+		text = strings.TrimRight(text[:spans[len(spans)-1][0]], " ")
+	}
+	if text == "" {
+		return fact // it only has tags
+	}
+	spans := memory.TagSpans(text)
+	for i := len(spans) - 1; i >= 0; i-- {
+		text = text[:spans[i][0]] + text[spans[i][0]+1:]
+	}
+	return text
+}
+
+// level returns the importance a memory still has.
+func level(m memory.Memory) memory.Importance {
+	if m.Ended(memory.Today()) {
+		return memory.Normal
+	}
+	return m.Importance
 }
 
 // when writes a time as briefly as it stays clear.
@@ -249,15 +369,20 @@ func when(t, now time.Time) string {
 	return t.Format(time.DateOnly)
 }
 
-// byline says when a memory applies and when it was written, and marks the
-// ones from agents.
-func byline(m memory.Memory) string {
-	s := when(m.RevisedAt, time.Now())
-	if m.Author != memory.Me {
-		s += " " + iconAgent
+// memoryRow is a memory in a list: when it applies, or else when it was
+// written, is at the right.
+func memoryRow(m memory.Memory) row {
+	right := m.Label(memory.Today())
+	if right == "" {
+		right = when(m.RevisedAt, time.Now())
 	}
-	if label := m.Label(memory.Today()); label != "" {
-		s = label + "  " + s
+	return row{id: m.ID, memory: m, text: clean(plainFact(m.Fact)), right: right}
+}
+
+// writer says who wrote a memory.
+func writer(m memory.Memory) string {
+	if m.Author == memory.Me {
+		return "you"
 	}
-	return s
+	return m.Author
 }

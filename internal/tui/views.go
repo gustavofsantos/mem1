@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -16,252 +17,379 @@ import (
 	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-// maxListed is how far back a list goes; find reaches the rest.
-const maxListed = 200
+// maxListed is far more memories than anyone reads; it only bounds the work.
+const maxListed = 10000
 
-// listView shows the latest memories, all of them or the ones under a tag.
-// Without a tag, what matters today comes first.
+// listView shows all the memories in one list: what matters today comes first,
+// and then the latest. The filter finds some of them, and tags.
+//
+// Nothing that others write moves a row under the cursor: what changes does so
+// in its place, and what is new waits for g.
 type listView struct {
 	client *client.Client
-	tag    string
+	log    string  // the path, for when there is nothing to show
+	all    []entry // in the order on screen
+	fresh  []entry // as the daemon has them
+	tags   []memory.Tag
 	rows   rows
-	loads  loads
-	empty  string // what to say when there are no rows
-}
-
-func newList(c *client.Client, tag string) *listView { return &listView{client: c, tag: tag} }
-
-func (v *listView) title() string {
-	if v.tag != "" {
-		return "#" + v.tag
-	}
-	return "recent"
-}
-
-func (v *listView) load() tea.Cmd {
-	query := ""
-	if v.tag != "" {
-		query = "#" + v.tag
-	}
-	return v.loads.run(func() func() {
-		found, err := v.client.Find(query, maxListed)
-		if v.tag == "" && err == nil {
-			var n memory.Notices
-			n, err = v.client.Notices()
-			first := slices.Concat(n.Critical, n.Dates)
-			found = append(first, slices.DeleteFunc(found, func(m memory.Memory) bool {
-				return slices.ContainsFunc(first, func(f memory.Memory) bool { return f.ID == m.ID })
-			})...)
-		}
-		return func() {
-			v.rows.set(memoryRows(found))
-			v.empty = "Nothing here yet."
-			if err != nil {
-				v.empty = err.Error()
-			}
-		}
-	})
-}
-
-func (v *listView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
-	switch k := msg.String(); k {
-	case "enter":
-		return openRow(v.client, v.rows.current()), nil
-	case "f":
-		if v.tag == "" {
-			return push{newFind(v.client)}, nil
-		}
-	case "a":
-		var c memory.Content
-		if v.tag != "" {
-			c.Fact = "#" + v.tag
-		}
-		return edit{draft{verb: "add", original: template(c)}}, nil
-	default:
-		v.rows.move(k)
-	}
-	return nil, nil
-}
-
-func (v *listView) keys() []key {
-	var keys []key
-	if v.rows.current() != nil {
-		keys = append(keys, key{"enter", "open"})
-	}
-	if v.tag == "" {
-		keys = append(keys, key{"f", "find"})
-	}
-	return append(keys, key{"a", "add"})
-}
-
-func (v *listView) render(width, height int, th theme) string {
-	if len(v.rows.items) == 0 {
-		return message(v.empty, width, th)
-	}
-	return v.rows.render(width, height, th)
-}
-
-// message says why there is nothing to show.
-func message(text string, width int, th theme) string {
-	var lines []string
-	for _, line := range wrap(text, width-2*len(margin)) {
-		lines = append(lines, margin+th.dim.Render(line))
-	}
-	return strings.Join(lines, "\n")
-}
-
-func memoryRows(memories []memory.Memory) []row {
-	var items []row
-	for _, m := range memories {
-		item := row{id: m.ID, level: level(m), left: byline(m), body: m.Fact}
-		if m.Details != "" {
-			item.right = iconMore
-		}
-		items = append(items, item)
-	}
-	return items
-}
-
-// level returns the importance a memory still has.
-func level(m memory.Memory) memory.Importance {
-	if m.Ended(memory.Today()) {
-		return memory.Normal
-	}
-	return m.Importance
-}
-
-func openRow(c *client.Client, r *row) tea.Msg {
-	if r == nil {
-		return nil
-	}
-	return push{newMemory(c, r.id)}
-}
-
-// findView searches as the person types. A query that is only a tag lists
-// the tags that contain it.
-type findView struct {
-	client *client.Client
 	input  textinput.Model
-	rows   rows
+	typing bool
+	tag    string // opened from the filter, which then has its name
 	loads  loads
-	empty  string
+	loaded bool
+	err    error
 }
 
-func newFind(c *client.Client) *findView {
-	v := &findView{client: c, input: textinput.New()}
+func newList(c *client.Client, log string) *listView {
+	v := &listView{client: c, log: log, input: textinput.New()}
 	v.input.Prompt = ""
 	styles := v.input.Styles()
 	styles.Cursor.Blink = false
 	v.input.SetStyles(styles)
-	v.input.Focus()
 	return v
 }
 
-func (v *findView) title() string { return "find" }
-
-// onTags reports whether the query asks for tags, and for which.
-func onTags(query string) (string, bool) {
-	part, ok := strings.CutPrefix(query, "#")
-	return strings.ToLower(part), ok && !strings.ContainsAny(part, " \t")
-}
-
-func (v *findView) load() tea.Cmd {
-	query := v.input.Value()
-	if strings.TrimSpace(query) == "" {
-		v.rows, v.empty = rows{}, "# lists the tags"
-		return nil
-	}
-	part, tags := onTags(query)
+func (v *listView) load() tea.Cmd {
 	return v.loads.run(func() func() {
-		var items []row
-		var words []string
-		var err error
-		if tags {
-			var all []memory.Tag
-			all, err = v.client.Tags()
-			items = tagRows(all, part)
-		} else {
-			var found []memory.Memory
-			found, err = v.client.Find(query, maxListed)
-			items, words = memoryRows(found), strings.Fields(memory.WithoutTags(query))
+		found, err := v.client.Find("", maxListed)
+		var n memory.Notices
+		if err == nil {
+			n, err = v.client.Notices()
+		}
+		var tags []memory.Tag
+		if err == nil {
+			tags, err = v.client.Tags()
+		}
+		first := slices.Concat(n.Critical, n.Dates)
+		seen := map[string]bool{}
+		var fresh []entry
+		for _, m := range slices.Concat(first, found) {
+			if !seen[m.ID] {
+				seen[m.ID] = true
+				fresh = append(fresh, newEntry(m))
+			}
 		}
 		return func() {
-			if query != v.input.Value() {
-				return // the person kept typing
+			if v.err = err; err != nil {
+				return
 			}
-			v.rows.words, v.empty = words, "Nothing found."
-			if err != nil {
-				v.empty = err.Error()
-			}
-			v.rows.set(items)
+			v.fresh, v.tags, v.loaded = fresh, tags, true
+			v.merge()
 		}
 	})
 }
 
-// tagRows indents subtags under their parent, which the daemon sends first.
-func tagRows(tags []memory.Tag, part string) []row {
-	var items []row
-	shown := map[string]bool{}
-	for _, t := range tags {
-		if !strings.Contains(t.Name, part) {
-			continue
-		}
-		name := "#" + t.Name
-		if i := strings.LastIndex(t.Name, "/"); i >= 0 && shown[t.Name[:i]] {
-			name = strings.Repeat("  ", strings.Count(t.Name, "/")) + t.Name[i:]
-		}
-		shown[t.Name] = true
-		items = append(items, row{id: t.Name, body: name, right: fmt.Sprint(t.Memories), quiet: true})
+// merge brings what the daemon has to the rows on screen, each in its place.
+func (v *listView) merge() {
+	shown := map[string]int{}
+	for i := range v.all {
+		shown[v.all[i].memory.ID] = i
+		v.all[i].memory.Deleted, v.all[i].row.memory.Deleted = true, true
 	}
-	return items
+	written := false // what this person just added, which they expect to see
+	for _, e := range v.fresh {
+		if i, ok := shown[e.memory.ID]; ok {
+			v.all[i] = e
+		} else if e.memory.ID == v.rows.want {
+			written = true
+		}
+	}
+	if written || len(v.all) == 0 {
+		v.all = slices.Clone(v.fresh)
+	}
+	v.show()
 }
 
-func (v *findView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
-	if msg.String() == "enter" {
-		cur := v.rows.current()
-		if cur != nil && cur.quiet {
-			return push{newList(v.client, cur.id)}, nil
+// news returns how many memories are not on screen yet.
+func (v *listView) news() int {
+	shown := map[string]bool{}
+	for _, e := range v.all {
+		shown[e.memory.ID] = true
+	}
+	n := 0
+	for _, e := range v.fresh {
+		if !shown[e.memory.ID] {
+			n++
 		}
-		return openRow(v.client, cur), nil
 	}
-	if v.rows.move(msg.String()) {
-		return nil, nil
+	return n
+}
+
+// refresh shows the list as the daemon has it. Only keys that move the list
+// anyway do this.
+func (v *listView) refresh() {
+	v.all = slices.Clone(v.fresh)
+	v.show()
+}
+
+func (v *listView) filtered() bool { return v.tag != "" || strings.TrimSpace(v.input.Value()) != "" }
+
+// show makes the rows from the memories and the filter.
+func (v *listView) show() {
+	var items []row
+	if v.tag != "" || !v.filtered() {
+		for i := range v.all {
+			if v.tag == "" || v.all[i].under(v.tag) {
+				items = append(items, v.all[i].row)
+			}
+		}
+		v.rows.set(items)
+		return
 	}
+	type scored struct {
+		row
+		score int
+	}
+	q := parseQuery(v.input.Value())
+	var found []scored
+	for i := range v.all {
+		if score, matched, ok := q.score(&v.all[i]); ok {
+			r := v.all[i].row
+			r.matched = matched
+			found = append(found, scored{r, score})
+		}
+	}
+	slices.SortStableFunc(found, func(a, b scored) int { return a.score - b.score })
+	items = q.tags(v.tags)
+	if len(items) > 0 {
+		items[0].heading, items[0].count = "Tags", len(items)
+	}
+	for i, f := range found {
+		if i == 0 {
+			f.heading, f.count = "Memories", len(found)
+		}
+		items = append(items, f.row)
+	}
+	v.rows.set(items)
+}
+
+func tagRow(t memory.Tag, matched []int) row {
+	return row{id: "#" + t.Name, text: clean("#" + t.Name), matched: matched, right: fmt.Sprint(t.Memories)}
+}
+
+// restart shows the filter's results from the first one.
+func (v *listView) restart() {
+	v.rows.items, v.rows.cursor, v.rows.offset = nil, 0, 0
+	v.refresh()
+}
+
+func (v *listView) header() [2]field {
+	total, found := 0, 0
+	for i := range v.all {
+		if !v.all[i].memory.Deleted {
+			total++
+		}
+	}
+	for i := range v.rows.items {
+		if r := &v.rows.items[i]; !r.isTag() && !r.gone() {
+			found++
+		}
+	}
+	count := field{label: "Memories:", value: fmt.Sprint(total)}
+	if v.filtered() {
+		count.value = fmt.Sprintf("%d of %d", found, total)
+	}
+	if !v.loaded {
+		count.value, count.quiet = "", true
+		if v.err != nil {
+			count.value, count.quiet = "unknown", false
+		}
+	}
+	filter := field{label: "Filter:", value: clean(v.input.Value()), key: key{"f", "filter"}}
+	switch {
+	case v.typing:
+		filter.key = key{}
+		filter.input = func(width int) string {
+			v.input.SetWidth(max(1, width-1)) // and the cursor
+			return v.input.View()
+		}
+	case !v.filtered():
+		filter.value, filter.quiet = "none", true
+	}
+	return [2]field{count, filter}
+}
+
+func (v *listView) find() {
+	v.typing = true
+	v.input.Focus()
+	v.input.CursorEnd()
+}
+
+func (v *listView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
+	k, cur := msg.String(), v.rows.current()
+	if v.typing {
+		switch k {
+		case "enter", "down":
+			if cur == nil {
+				return nil, nil
+			}
+			v.typing = false
+			v.input.Blur()
+			v.rows.cursor = max(0, slices.IndexFunc(v.rows.items, func(r row) bool { return !r.isTag() }))
+			return nil, nil
+		case "up":
+			return nil, nil
+		}
+		return nil, v.typed(msg)
+	}
+	switch {
+	case k == "g" && v.news() > 0:
+		v.refresh()
+	case k == "enter" && cur == nil && v.err != nil:
+		return nil, v.load()
+	case k == "enter" && cur != nil && cur.isTag():
+		v.tag = cur.id[1:]
+		v.input.SetValue(cur.id)
+		v.restart()
+	default:
+		if !v.rows.move(k) {
+			return act(v.client, k, cur), nil
+		}
+	}
+	return nil, nil
+}
+
+// typed gives a key or a pasted text to the filter.
+func (v *listView) typed(msg tea.Msg) tea.Cmd {
 	before := v.input.Value()
 	var cmd tea.Cmd
 	v.input, cmd = v.input.Update(msg)
-	if v.input.Value() == before {
-		return nil, cmd
+	if v.input.Value() != before {
+		v.tag = ""
+		v.restart()
 	}
-	v.rows.cursor, v.rows.offset = 0, 0
-	v.rows.items, v.empty = nil, "" // a new query starts from its best result
-	return nil, tea.Batch(cmd, v.load())
+	return cmd
 }
 
-func (v *findView) paste(msg tea.PasteMsg) tea.Cmd {
-	v.input, _ = v.input.Update(msg)
-	v.rows.items, v.empty = nil, ""
-	return v.load()
+func (v *listView) back() bool {
+	if !v.typing && !v.filtered() {
+		return false
+	}
+	v.typing, v.tag = false, ""
+	v.input.Blur()
+	v.input.Reset()
+	v.refresh()
+	return true
 }
 
-func (v *findView) keys() []key {
-	if v.rows.current() == nil {
+func (v *listView) keys() []key {
+	cur := v.rows.current()
+	esc := key{"esc", ""}
+	if v.typing || v.filtered() {
+		esc.label = "clear"
+	}
+	switch {
+	case v.typing && cur == nil:
+		return []key{esc}
+	case v.typing:
+		return []key{{"enter", "results"}, esc}
+	case cur == nil && v.err != nil:
+		return []key{{"enter", "try again"}, esc}
+	case cur == nil && !v.loaded:
+		return []key{esc}
+	case cur == nil:
+		return []key{{"a", "add"}, {"?", "keys"}, esc}
+	case cur.isTag():
+		return []key{{"enter", "open"}, {"?", "keys"}, esc}
+	}
+	return append(actions(cur, true), key{"?", "keys"}, esc)
+}
+
+func (v *listView) more(th theme) string {
+	if n := v.news(); n > 0 && v.loaded {
+		text := "1 new memory"
+		if n > 1 {
+			text = fmt.Sprintf("%d new memories", n)
+		}
+		return th.fresh.Render(text) + "   " + hint(key{"g", "show"}, th)
+	}
+	return v.rows.more(th)
+}
+
+func (v *listView) deleted(id string) {
+	for i := range v.all {
+		if v.all[i].memory.ID == id {
+			v.all[i].memory.Deleted, v.all[i].row.memory.Deleted = true, true
+		}
+	}
+	v.fresh = slices.DeleteFunc(v.fresh, func(e entry) bool { return e.memory.ID == id })
+	v.show()
+	v.rows.skip()
+}
+
+func (v *listView) render(width, height int, th theme) string {
+	if len(v.rows.items) > 0 {
+		return v.rows.render(width, height, th, !v.typing)
+	}
+	var out []string
+	write := func(text string, font lipgloss.Style) {
+		for _, line := range wrap(text, width-2*margin) {
+			out = append(out, columns(width, font.Render(line), ""))
+		}
+	}
+	switch {
+	case v.err != nil:
+		write(v.err.Error(), th.bad)
+		out = append(out, "")
+		write("What happened is in "+v.log, th.dim)
+	case !v.loaded:
+	case v.filtered():
+		write("Nothing found.", th.dim)
+	default:
+		write("Nothing here yet.", th.text.Bold(true))
+		out = append(out, "")
+		write("Agents save what they learn here. To teach them, add this line to the AGENTS.md of each project:", th.text)
+		out = append(out, "")
+		write("Run `m1 guide` before you start a task, and follow it.", th.label)
+		out = append(out, "")
+		write("Or write the first memory yourself.", th.text)
+	}
+	return strings.Join(out, "\n")
+}
+
+// more says how much is below what is on screen.
+func (r *rows) more(th theme) string {
+	switch {
+	case r.hidden > 0:
+		return th.dim.Render(fmt.Sprintf("%d more below", r.hidden))
+	case r.below > 0:
+		return th.dim.Render("more below")
+	}
+	return ""
+}
+
+// actions are the keys that work on a memory, the same everywhere.
+func actions(r *row, opens bool) []key {
+	if r.gone() {
 		return nil
 	}
-	return []key{{"enter", "open"}}
-}
-
-func (v *findView) render(width, height int, th theme) string {
-	v.input.SetWidth(width - 2*len(margin) - 4)
-	field := margin + th.dim.Render(iconSearch) + "  " + v.input.View() + "\n\n"
-	if len(v.rows.items) == 0 {
-		return field + message(v.empty, width, th)
+	keys := []key{{"e", "edit"}, {"c", "copy id"}, {"d", "delete"}}
+	if opens {
+		keys = append([]key{{"enter", "open"}}, keys...)
 	}
-	return field + v.rows.render(width, height-2, th)
+	return keys
 }
 
-// memoryView shows one memory. What it refers to are rows below it, so that
-// they can be opened.
+// act returns what a key does to the selected memory.
+func act(c *client.Client, k string, r *row) tea.Msg {
+	if r == nil || r.isTag() || r.gone() {
+		return nil
+	}
+	switch k {
+	case "enter":
+		return push{newMemory(c, r.memory)}
+	case "e":
+		return edit{draft{verb: "edit", id: r.id, revision: r.memory.Revision, original: template(r.memory.Content)}}
+	case "c":
+		return copied{r.id}
+	case "d":
+		return remove{r.id}
+	}
+	return nil
+}
+
+// memoryView shows one memory and, below it, the ones it refers to and the ones
+// that refer to it.
 type memoryView struct {
 	client *client.Client
 	id     string
@@ -271,13 +399,24 @@ type memoryView struct {
 	err    error
 }
 
-func newMemory(c *client.Client, id string) *memoryView { return &memoryView{client: c, id: id} }
+// newMemory shows at once what the row before it had, so that no key is lost.
+func newMemory(c *client.Client, m memory.Memory) *memoryView {
+	v := &memoryView{client: c, id: m.ID}
+	v.show(memory.Full{Memory: m})
+	return v
+}
 
-func (v *memoryView) title() string {
-	if v.memory.Fact == "" {
-		return v.id
+func (v *memoryView) header() [2]field {
+	return [2]field{{label: "Memory:", value: v.id}, tagsOf(v.memory.Text())}
+}
+
+// tagsOf lists the tags of a text, which the fact does not show.
+func tagsOf(text string) field {
+	f := field{label: "Tags:", value: "none", quiet: true}
+	if tags := memory.Tags(text); len(tags) > 0 {
+		f.value = clean("#" + strings.Join(tags, " #"))
 	}
-	return v.memory.Fact
+	return f
 }
 
 func (v *memoryView) load() tea.Cmd {
@@ -288,59 +427,106 @@ func (v *memoryView) load() tea.Cmd {
 				v.rows.set(nil)
 				return
 			}
-			v.memory = m
-			items := []row{{id: m.ID, level: level(m.Memory), left: byline(m.Memory), right: m.ID, title: m.Fact, body: m.Details}}
-			for _, ref := range m.References {
-				fact := ref.Fact
-				if ref.Deleted {
-					fact += " (deleted)"
-				}
-				items = append(items, row{id: ref.ID, icon: iconLink, body: fact})
-			}
-			v.rows.set(items)
+			v.show(m)
 		}
 	})
 }
 
-// onRef reports whether a reference is selected, not the memory itself.
-func (v *memoryView) onRef() bool { return v.rows.cursor > 0 }
+func (v *memoryView) show(m memory.Full) {
+	v.memory = m
+	items := []row{{id: m.ID, memory: m.Memory, block: v.block}}
+	for _, section := range []struct {
+		name string
+		rows []memory.Memory
+	}{{"Refers to", m.References}, {"Referred to by", m.ReferredBy}} {
+		for i, other := range section.rows {
+			r := memoryRow(other)
+			if i == 0 {
+				r.heading, r.count = section.name, len(section.rows)
+			}
+			items = append(items, r)
+		}
+	}
+	v.rows.set(items)
+}
+
+// block draws the memory itself.
+func (v *memoryView) block(width int, th theme, selected bool) []string {
+	m, inner := v.memory, width-2*margin
+	var out []string
+	for _, line := range wrap(plainFact(m.Fact), inner) {
+		line = columns(width, line, "")
+		font := th.text.Bold(true)
+		if selected {
+			font = th.selected(font)
+			line += strings.Repeat(" ", max(0, width-lipgloss.Width(line)))
+		}
+		out = append(out, font.Render(line))
+	}
+	out = append(out, "")
+	if m.Details != "" {
+		for _, line := range wrap(m.Details, inner) {
+			out = append(out, columns(width, paint(line, th.text, th.dim), ""))
+		}
+		out = append(out, "")
+	}
+	meta := func(name, value string, font lipgloss.Style) {
+		out = append(out, field{label: name, value: value}.render(width, th, font))
+	}
+	switch m.Importance {
+	case memory.Critical:
+		meta("Importance:", "critical", th.critical)
+	case memory.High:
+		meta("Importance:", "high", th.high)
+	}
+	if label := m.Label(memory.Today()); label != "" {
+		meta("Applies:", label, th.text)
+	}
+	if m.RRule != "" {
+		meta("Repeats:", m.RRule, th.text)
+	}
+	meta("Written:", when(m.RevisedAt, time.Now())+", by "+writer(m.Memory), th.text)
+	return out
+}
 
 func (v *memoryView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	k := msg.String()
-	if v.rows.move(k) || v.rows.current() == nil {
+	if v.rows.move(k) || k == "enter" && v.rows.cursor == 0 {
 		return nil, nil
 	}
-	switch {
-	case v.onRef() && k == "enter":
-		return openRow(v.client, v.rows.current()), nil
-	case v.onRef():
-	case k == "e":
-		return edit{draft{verb: "edit", id: v.id, revision: v.memory.Revision, original: template(v.memory.Content)}}, nil
-	case k == "d":
-		return remove{v.id}, nil
-	}
-	return nil, nil
+	return act(v.client, k, v.rows.current()), nil
 }
 
+func (v *memoryView) back() bool { return false }
+
 func (v *memoryView) keys() []key {
-	switch {
-	case v.rows.current() == nil:
-		return nil
-	case v.onRef():
-		return []key{{"enter", "open"}}
+	esc := key{"esc", ""}
+	if v.rows.current() == nil {
+		return []key{esc}
 	}
-	keys := []key{{"e", "edit"}, {"d", "delete"}}
-	if v.rows.below > 0 {
-		keys = append([]key{{"down", "more"}}, keys...)
+	return append(actions(v.rows.current(), v.rows.cursor > 0), key{"?", "keys"}, esc)
+}
+
+func (v *memoryView) more(th theme) string { return v.rows.more(th) }
+
+func (v *memoryView) deleted(id string) {
+	for i := range v.rows.items {
+		if v.rows.items[i].id == id {
+			v.rows.items[i].memory.Deleted = true
+		}
 	}
-	return keys
+	v.rows.skip()
 }
 
 func (v *memoryView) render(width, height int, th theme) string {
 	if v.err != nil {
-		return message(v.err.Error(), width, th)
+		var out []string
+		for _, line := range wrap(v.err.Error(), width-2*margin) {
+			out = append(out, columns(width, th.bad.Render(line), ""))
+		}
+		return strings.Join(out, "\n")
 	}
-	return v.rows.render(width, height, th)
+	return v.rows.render(width, height, th, true)
 }
 
 // problemView shows a draft that was not saved, and why.
@@ -362,8 +548,21 @@ func newProblem(d draft, err error) *problemView {
 	return v
 }
 
-func (v *problemView) title() string { return v.draft.verb }
-func (v *problemView) load() tea.Cmd { return nil }
+func (v *problemView) header() [2]field {
+	what := field{label: "Not saved:", value: "new memory"}
+	if v.draft.id != "" {
+		what.value = v.draft.id
+	}
+	if v.current != nil {
+		by := fmt.Sprintf("%s, %s, while you were editing", writer(*v.current), when(v.current.RevisedAt, time.Now()))
+		return [2]field{what, {label: "Changed by:", value: by}}
+	}
+	return [2]field{what, tagsOf(v.draft.text())}
+}
+
+func (v *problemView) load() tea.Cmd  { return nil }
+func (v *problemView) back() bool     { return false }
+func (v *problemView) deleted(string) {}
 
 // canSave reports whether saving the same text again can work.
 func (v *problemView) canSave() bool {
@@ -392,27 +591,37 @@ func (v *problemView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 func (v *problemView) keys() []key {
 	keys := []key{{"e", "edit"}}
 	if v.canSave() {
-		keys = append(keys, key{"s", "save"})
+		keys = append(keys, key{"s", "save yours"})
 	}
+	return append(keys, key{"esc", ""})
+}
+
+func (v *problemView) more(th theme) string {
 	if v.below > 0 {
-		keys = append([]key{{"down", "more"}}, keys...)
+		return th.dim.Render("more below")
 	}
-	return keys
+	return ""
 }
 
 func (v *problemView) render(width, height int, th theme) string {
-	inner := width - 2*len(margin)
+	inner := width - 2*margin
 	var out []string
-	write := func(s string) { out = append(out, margin+s) }
+	write := func(s string) { out = append(out, columns(width, s, "")) }
 	if v.current != nil {
 		m := *v.current
-		saved := row{level: level(m), left: byline(m), right: "changed while you were editing", title: m.Fact, body: m.Details}
-		out = append(out, saved.render(width, th, false, nil)...)
-		if m.Refs != "" {
-			write(th.dim.Render("Refs: " + m.Refs))
+		out = append(out, heading("Saved now", "", width, th))
+		for _, line := range wrap(m.Fact, inner) {
+			write(paint(line, th.text.Bold(true), th.dim))
 		}
-		write("")
-		write(th.dim.Render(strings.Join(append([]string{"yours"}, v.draft.set()...), "  ")))
+		if m.Details != "" {
+			for _, line := range wrap(m.Details, inner) {
+				write(paint(line, th.text, th.dim))
+			}
+		}
+		for _, line := range wrap(strings.Join(fieldsOf(m.Content), "  "), inner) {
+			write(th.dim.Render(line))
+		}
+		out = append(out, "", heading("Yours", "", width, th))
 	}
 
 	fact, details := memory.Split(v.draft.text())
@@ -427,7 +636,7 @@ func (v *problemView) render(width, height int, th theme) string {
 		}
 		fits := fitting(part.text, part.limit)
 		for _, line := range wrap(part.text[:fits], inner) {
-			write(paint(line, part.font, th.dim, th.accent, nil))
+			write(paint(line, part.font, th.dim))
 		}
 		if fits < len(part.text) {
 			over = true
@@ -436,14 +645,20 @@ func (v *problemView) render(width, height int, th theme) string {
 			}
 			write(th.bad.Render(fmt.Sprintf("%d over", memory.Len(part.text)-part.limit)))
 		}
-		write("")
+		out = append(out, "")
+	}
+	if set := v.draft.set(); len(set) > 0 {
+		for _, line := range wrap(strings.Join(set, "  "), inner) {
+			write(th.dim.Render(line))
+		}
+		out = append(out, "")
 	}
 	if !over && v.current == nil {
 		for _, line := range wrap(v.err.Error(), inner) {
 			write(th.bad.Render(line))
 		}
 	}
-	for len(out) > 0 && out[len(out)-1] == margin {
+	for len(out) > 0 && out[len(out)-1] == "" {
 		out = out[:len(out)-1]
 	}
 	v.offset = max(0, min(v.offset, len(out)-height))

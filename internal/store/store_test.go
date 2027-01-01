@@ -145,6 +145,9 @@ func TestReferences(t *testing.T) {
 	if err != nil || len(full.References) != 1 || full.References[0].Fact != "a, revised" {
 		t.Errorf("%+v, %v", full, err)
 	}
+	if full, err := s.Get(a); err != nil || len(full.ReferredBy) != 1 || full.ReferredBy[0].ID != b {
+		t.Errorf("%+v, %v", full, err)
+	}
 	if _, err := s.Add(memory.Me, say(t, "c", "refs="+a+" zzzzzz")); err == nil {
 		t.Error("accepted a reference to nothing")
 	}

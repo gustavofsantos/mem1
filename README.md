@@ -24,8 +24,6 @@ To try what comes next, use `brew install --HEAD gustavofsantos/tap/mem1`, or th
 newest archive marked as a nightly in the releases. If it changes `mem1.db`, the
 last release no longer opens it, but [a copy from before](#privacy) stays there.
 
-The interface uses [Nerd Font](https://www.nerdfonts.com) icons.
-
 The command is `m1`. It was `mem1` before: your memories stay where they are,
 but delete the old binary (`rm "$(which mem1)"`) and change `mem1 guide` to
 `m1 guide` in the instructions of your agents.
@@ -33,7 +31,13 @@ but delete the old binary (`rm "$(which mem1)"`) and change `mem1 guide` to
 ## For you
 
 Run `m1`. The line at the bottom always shows the keys that work where you
-are; `esc` goes back.
+are, `?` shows all of them, and `esc` goes back.
+
+What is critical and what has a near date come first, and then the latest. What
+agents write meanwhile waits for `g`, so that the list does not move while you
+read. `f` filters as you type, and forgives missing letters: `chkt` finds
+"checkout". Start with `#` to find tags. `c` copies the id of a memory, to give
+it as a reference in another one. `ctrl+z` brings back what you deleted.
 
 Writing opens your editor: `$VISUAL`, `$EDITOR`, or else Neovim if it is
 installed. Save and quit to keep the memory. Quit without saving, or with
