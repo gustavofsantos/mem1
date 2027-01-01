@@ -1,5 +1,5 @@
 # Versions wait 14 days before they are proposed, so that a compromised release
-# has time to be found. Security updates do not wait.
+# has time to be found.
 version: 2
 updates:
   - package-ecosystem: gomod
