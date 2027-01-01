@@ -118,3 +118,7 @@ Data is in `~/.local/share/mem1`, or in `$MEM1_DIR`:
 
 The files are not encrypted. Agents that read a memory send it to their own
 provider, like any other file they read, and so may plugins in your editor.
+
+## License
+
+[MIT](LICENSE). To take part, see [CONTRIBUTING.md](CONTRIBUTING.md).
