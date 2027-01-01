@@ -10,6 +10,10 @@ NAME
 OPTIONS OF SET
     --text
         Read the text from stdin. It replaces all of it, details included.
+        It needs --revision.
+    --revision <number>
+        The one you read, which m1 show prints. If the memory changed since
+        then, nothing is saved: read it again.
     --importance, --from, --until, --rrule, --ref
         Those of add. See: m1 guide add
         --ref replaces all the references; --ref none removes them.
@@ -21,7 +25,7 @@ m1 edit set k3f9x2 --importance normal --until none
 
     The text:
 
-m1 edit set k3f9x2 --text <<'EOF'
+m1 edit set k3f9x2 --revision 1 --text <<'EOF'
 Charge is idempotent by order key since v2. #checkout/charge
 EOF
 
@@ -31,3 +35,5 @@ m1 edit add k3f9x2 --ref h7k2mx --ref q8w3nd
 
 FOR PEOPLE
     m1 edit <id> opens the whole memory in $EDITOR. It needs a terminal.
+    While it is open there, agents cannot change or delete that memory: tell
+    the person what you would change, or try again later.

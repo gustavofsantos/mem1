@@ -11,6 +11,7 @@ import (
 	"os"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -98,7 +99,7 @@ func version() string {
 
 var commands = map[string]func(dir string, args []string) error{
 	"add": func(dir string, args []string) error {
-		change, _, rest, err := options("add", args)
+		change, _, _, rest, err := options("add", args)
 		if err != nil {
 			return err
 		}
@@ -129,20 +130,22 @@ var commands = map[string]func(dir string, args []string) error{
 			return editor(dir, args)
 		}
 		verb := "edit " + args[0]
-		change, text, rest, err := options(verb, args[1:])
+		change, text, revision, rest, err := options(verb, args[1:])
 		if err != nil {
 			return err
 		}
 		if verb == "edit set" && len(rest) > 1 {
-			return stdinUsage("edit set takes one id, and the text is not an argument", "edit set k3f9x2 --text")
+			return stdinUsage("edit set takes one id, and the text is not an argument", "edit set k3f9x2 --revision N --text")
 		}
 		id, err := oneID(verb, rest)
 		if err != nil {
 			return err
 		}
 		switch {
+		case text && revision == 0:
+			return fmt.Errorf("--text replaces the whole text, so say which revision of it you read: --revision N, with the number that m1 show %s prints. Nothing was saved", id)
 		case text:
-			command := verb + " " + id + " --text"
+			command := verb + " " + id + " --revision N --text"
 			text, err := readText(command)
 			if err != nil {
 				return err
@@ -152,7 +155,7 @@ var commands = map[string]func(dir string, args []string) error{
 			}
 			setText(&change, text)
 		case change == memory.Change{} && verb == "edit set":
-			return stdinUsage("nothing to change: give an option, or --text to read the text", verb+" "+id+" --text")
+			return stdinUsage("nothing to change: give an option, or --text to read the text", verb+" "+id+" --revision N --text")
 		case change == memory.Change{}:
 			return fmt.Errorf("nothing to change: m1 %s %s --ref <id>", verb, id)
 		}
@@ -160,7 +163,10 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		if _, err := c.Edit(id, author(), change, 0); err != nil {
+		if _, err := c.Edit(id, author(), change, revision); err != nil {
+			if failure := (*api.Error)(nil); errors.As(err, &failure) && failure.Current != nil {
+				return fmt.Errorf("the memory %s is now at revision %d. Nothing was saved. Read it again with: m1 show %s", id, failure.Current.Revision, id)
+			}
 			return explain(err, id)
 		}
 		return printID(id)
@@ -174,7 +180,7 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		if err := c.Delete(id); err != nil {
+		if err := c.Delete(id, author()); err != nil {
 			return explain(err, id)
 		}
 		return printID(id)
@@ -283,14 +289,14 @@ func editor(dir string, args []string) error {
 		return errors.New("the options of edit come after set, add or remove: m1 edit set k3f9x2 --importance high\nSee: m1 guide edit")
 	}
 	if len(args) > 1 {
-		return stdinUsage("edit takes set, add or remove and one id, and the text is not an argument", "edit set k3f9x2 --text")
+		return stdinUsage("edit takes set, add or remove and one id, and the text is not an argument", "edit set k3f9x2 --revision N --text")
 	}
 	id, err := oneID("edit", args)
 	if err != nil {
 		return err
 	}
 	if !person() {
-		return stdinUsage("m1 edit "+id+" opens an editor, for a person in a terminal. Use set, with --text or the options to change", "edit set "+id+" --text")
+		return stdinUsage("m1 edit "+id+" opens an editor, for a person in a terminal. Use set, with --text or the options to change", "edit set "+id+" --revision N --text")
 	}
 	c, err := client.Connect(dir)
 	if err != nil {
@@ -303,9 +309,9 @@ func editor(dir string, args []string) error {
 }
 
 // options reads the options of a command, which may come before or after the
-// id. An option that is not given stays nil. text is whether the text is in
-// stdin, which only edit set has to say.
-func options(command string, args []string) (change memory.Change, text bool, rest []string, err error) {
+// id. An option that is not given stays nil. Only edit set has text, which is
+// whether the text is in stdin, and revision, the one that the author read.
+func options(command string, args []string) (change memory.Change, text bool, revision int, rest []string, err error) {
 	var importance *string
 	var refs []string
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -315,7 +321,13 @@ func options(command string, args []string) (change memory.Change, text bool, re
 	switch command {
 	case "edit set":
 		flags.BoolVar(&text, "text", false, "")
-		names = "options of edit set are --text, --importance, --from, --until, --rrule and --ref"
+		flags.Func("revision", "", func(value string) error {
+			if revision, err = strconv.Atoi(value); err != nil || revision < 1 {
+				return errors.New("that is the number that m1 show prints")
+			}
+			return nil
+		})
+		names = "options of edit set are --text, --revision, --importance, --from, --until, --rrule and --ref"
 	case "edit add", "edit remove":
 		fields = nil
 		names = "only option of " + command + " is --ref"
@@ -340,7 +352,7 @@ func options(command string, args []string) (change memory.Change, text bool, re
 	for {
 		if err := flags.Parse(args); err != nil {
 			// Cut short, as it may quote a whole text that starts with a dash.
-			return change, false, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe %s. See: m1 guide %s", err, names, page)
+			return change, false, 0, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe %s. See: m1 guide %s", err, names, page)
 		}
 		if flags.NArg() == 0 {
 			break
@@ -351,18 +363,18 @@ func options(command string, args []string) (change memory.Change, text bool, re
 	if importance != nil {
 		level, err := memory.ParseImportance(*importance)
 		if err != nil {
-			return change, false, nil, err
+			return change, false, 0, nil, err
 		}
 		change.Importance = &level
 	}
 	if refs == nil {
-		return change, text, rest, nil
+		return change, text, revision, rest, nil
 	}
 	ids := ""
 	if command == "edit add" || command == "edit remove" || !slices.Equal(refs, []string{"none"}) {
 		for i, ref := range refs {
 			if refs[i], err = memory.ParseID(ref); err != nil {
-				return change, false, nil, fmt.Errorf("--ref: %w\nNothing was saved", err)
+				return change, false, 0, nil, fmt.Errorf("--ref: %w\nNothing was saved", err)
 			}
 		}
 		ids = strings.Join(refs, " ")
@@ -375,7 +387,7 @@ func options(command string, args []string) (change memory.Change, text bool, re
 	default:
 		change.Refs = &ids
 	}
-	return change, text, rest, nil
+	return change, text, revision, rest, nil
 }
 
 func setText(change *memory.Change, text string) {

@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gustavofsantos/mem1/internal/client"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 // maxWidth keeps lines readable in wide terminals; the column is centered.
@@ -102,12 +103,13 @@ type app struct {
 	width, height int
 	theme         theme
 	undo          string // id of the last deletion, while it can be undone
+	unlock        func() // lets agents change the memory in the editor again
 	busy          bool   // a draft or a deletion is not finished, one at a time
 	notice        string // why the last action failed, until the next key
 }
 
 func newApp(c *client.Client, dir string) *app {
-	return &app{client: c, dir: dir, theme: newTheme(nil, nil), stack: []view{newList(c, "")}}
+	return &app{client: c, dir: dir, theme: newTheme(nil, nil), unlock: func() {}, stack: []view{newList(c, "")}}
 }
 
 func (a *app) top() view { return a.stack[len(a.stack)-1] }
@@ -145,7 +147,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil // the key was pressed twice
 		}
 		a.busy = true
-		return a, func() tea.Msg { return removed{msg.id, a.client.Delete(msg.id)} }
+		return a, func() tea.Msg { return removed{msg.id, a.client.Delete(msg.id, memory.Me)} }
 	case removed:
 		a.busy = false
 		if msg.err != nil {
@@ -174,15 +176,20 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		a.busy = true
+		if msg.draft.id != "" {
+			a.unlock = a.client.Lock(msg.draft.id)
+		}
 		return a, tea.ExecProcess(cmd, func(err error) tea.Msg { return edited{msg.draft, err} })
 	case edited:
 		a.busy = false
 		if msg.err != nil && !isExit(msg.err) {
+			a.unlock()
 			msg.draft.finished(false) // a draft nobody saw must not come back
 			a.notice = "the editor did not open; set $EDITOR to one that is installed (" + msg.err.Error() + ")"
 			return a, nil
 		}
 		if !msg.draft.finished(msg.err == nil) {
+			a.unlock()
 			return a, a.top().load()
 		}
 		return a, a.save(msg.draft)
@@ -193,6 +200,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.save(msg.draft)
 	case saved:
 		a.busy = false
+		a.unlock()
 		_, onProblem := a.top().(*problemView)
 		if msg.err != nil {
 			if onProblem {
