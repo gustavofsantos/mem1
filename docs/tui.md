@@ -3,8 +3,8 @@
 The interface is where you read, search and correct what your agents remember.
 To open it, run `m1` with nothing after it.
 
-You do not need to learn the keys. The line at the bottom always shows the ones
-that work where you are. To work with commands instead, read
+You do not need to learn the keys. The line at the bottom shows the main ones,
+and `?` shows all of them. To work with commands instead, read
 [the manual of the command line](cli.md).
 
 - [The keys you need](#the-keys-you-need)
@@ -24,6 +24,7 @@ that work where you are. To work with commands instead, read
 | `↑` `↓` | move |
 | `enter` | open |
 | `f` | filter the list as you type |
+| `a` | write a new memory |
 | `esc` | go back; on the full list, quit |
 | `?` | show all the keys |
 
@@ -99,13 +100,15 @@ Move to one with `↓` and press `enter` to open it. `esc` brings you back.
 1. Press `f`.
 2. Type part of what you remember. The list changes as you type.
 3. Press `enter` to go to the results, and `enter` again to open one.
-4. Press `esc` to clear the filter.
+4. Press `esc` to go back to the results, and again to clear the filter.
 
-You do not need to type it well:
+You do not need to type whole words:
 
-- Missing letters are fine: `chkt` finds "checkout".
+- You can leave letters out: `chkt` finds "checkout". Keep the first letter, and
+  the others in order.
 - Capital letters and accents make no difference.
 - With more than one word, you see only the memories that match **all** of them.
+  In `m1 find`, one of the words is enough.
 - The filter looks in the whole memory, its tags and its id.
 
 ### Find by tag
@@ -147,6 +150,16 @@ Refs: k3f9x2
 
 Save and quit the editor, and the memory is in the list. To give up, quit
 without saving.
+
+**If you never chose an editor, Vim probably opens.** This is all you need:
+
+| To | Press |
+| --- | --- |
+| start to write | `i` |
+| save and quit | `esc`, then type `:wq` and press `enter` |
+| give up | `esc`, then type `:q!` and press `enter` |
+
+To use another one, see [Choose your editor](#choose-your-editor).
 
 | Part | What to write |
 | --- | --- |
@@ -198,7 +211,8 @@ Press `ctrl+z` to bring it back. If you deleted several, press it once for each.
 **Undo right away.** Undo is no longer possible after you open, add or edit a
 memory, use the filter, go back or quit. Moving in the list is fine.
 
-If a memory only ended, do not delete it. Press `e` and fill in `Until`.
+If a memory only ended, do not delete it. Press `e` and fill in `Until`. It stays
+in the list, marked `ended`, but a critical one is no longer on top.
 
 ## When something goes wrong
 

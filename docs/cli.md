@@ -20,7 +20,9 @@ If you prefer to read and edit on a screen with keys, run `m1` alone and read
 
 ## Start here
 
-Save a memory. Copy all three lines:
+If the terminal does not find `m1`, [install it](../README.md#install) first.
+
+Save a memory. Copy all three lines. (In fish, see [Save a memory](#save-a-memory).)
 
 ```sh
 m1 add <<'EOF'
@@ -51,6 +53,9 @@ Change it in your editor:
 ```sh
 m1 edit k3f9x2
 ```
+
+If Vim opens and you do not know it, here is
+[how to write, save and quit](tui.md#write-a-memory).
 
 That is enough for most days. Use the rest of this page when you need it. In the
 examples, replace `k3f9x2` and `h7k2mx` with your own ids.
@@ -83,12 +88,16 @@ vppvbs · Charge is idempotent by order key, not by customer key. #checkout/char
 Each line has the id, then the importance and the dates if there are any, and
 then the fact.
 
-- **CRITICAL** is on top of every search, whatever you look for.
+- **CRITICAL** is on top of every search, whatever you look for, on the days it
+  applies.
 - **DATES** are memories that apply only for a time, now or from a day in the
   next 7 days. You see them when you run `m1 find` alone.
 - **`[more]`** means that the memory has details. Read them with `m1 show`.
-- **`disputed`** means that someone found the memory outdated or wrong. See why
-  with `m1 show`.
+- **`disputed: wrong`** or **`disputed: outdated`** means that someone found a
+  problem in the memory. See why with `m1 show`.
+
+More words find more memories, because one of them is enough. In the interface it
+is the opposite: the filter shows only memories that match every word.
 
 You see at most 10 results. If there are more, m1 says so: use fewer words, or
 add a tag.
@@ -163,7 +172,7 @@ EOF
 | --- | --- | --- |
 | `normal` | most of the time | It is the default. |
 | `high` | it weighs on decisions about its subject | It comes first in the searches that find it. |
-| `critical` | ignoring it does harm | It is on top of every search. At most 5 can apply on the same day. |
+| `critical` | ignoring it does harm | On the days it applies, it is on top of every search. At most 5 can apply on the same day. |
 
 ### Set the days
 
@@ -216,7 +225,8 @@ m1 edit k3f9x2
 ```
 
 It shows the text, and below it the importance, the dates and the references.
-Change what you want, save and quit. To give up, quit without saving. The manual
+Change what you want, save and quit. To give up, quit without saving. m1 prints
+the id in both cases; to see what was saved, run `m1 show k3f9x2`. The manual
 of the interface explains [each part](tui.md#write-a-memory) and
 [how to choose the editor](tui.md#choose-your-editor).
 
@@ -258,7 +268,8 @@ may want to undo it, delete it [in the interface](tui.md#delete-a-memory-and-und
 Often there is a better way:
 
 - It is outdated: correct it with `m1 edit k3f9x2`.
-- It ended: set its last day with `m1 edit set k3f9x2 --until 2027-01-15`.
+- It ended: set its last day with `m1 edit set k3f9x2 --until 2027-01-15`. It stays
+  in searches, marked `ended`, but a critical one is no longer on top.
 
 ## Say that a memory is wrong, or that it helped
 
@@ -268,6 +279,9 @@ nobody trusts it without checking:
 ```sh
 m1 feedback k3f9x2 wrong --reason 'The reset did not run last Sunday.'
 ```
+
+Do not use an apostrophe in the reason: write `did not`, not `didn't`. It would
+end the quotes.
 
 | Say | When | Reason |
 | --- | --- | --- |
@@ -290,17 +304,17 @@ searched for and did not find, which memories helped, and which ones nobody
 used. Your own searches are not counted. `m1 guide stats` explains each line.
 
 Use it to clean up: correct what is under `DISPUTED`, and look at what is under
-`NEVER USED`.
+`NEVER USED`, which appears after the first 30 days.
 
 ## When something goes wrong
 
-m1 says what is wrong and what to do next. If a command that saves ends in
+m1 says what is wrong and what to do next. If it says
 `Nothing was saved`, your memories are as they were.
 
 | What you see | What to do |
 | --- | --- |
 | "the text comes from stdin" | The text does not go after the command. Use `<<'EOF'`, as in [Save a memory](#save-a-memory). |
-| The terminal waits and shows `>` or `heredoc>` | The shell waits for the end of the text. Type `EOF` alone on a line, with no spaces, and press enter. |
+| The terminal waits and shows `>`, `heredoc>` or `quote>` | If you were writing a text with `<<'EOF'`, type `EOF` alone on a line, with no spaces, and press `enter`. Otherwise, a quote is not closed: press `ctrl+c` and try again. |
 | "the fact has … characters; the limit is 140" | Shorten the first sentence. Or move part of it to the details, after an empty line. |
 | `m1 find #tag` shows the latest memories instead | Use quotes: `m1 find "#tag"` |
 | "is not an id" | An id has 6 letters and digits. Get it with `m1 find`. |
