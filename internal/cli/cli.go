@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"embed"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -259,40 +260,38 @@ func printGuide(dir string, pages []string) error {
 // options reads the options of add and edit, which may come before or after
 // the id. An option that is not given stays nil.
 func options(verb string, args []string) (change memory.Change, rest []string, err error) {
-	fields := map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule}
-	fail := func(problem string) error {
-		return fmt.Errorf("%s. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", problem, verb, verb)
+	var importance *string
+	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // Run prints the error
+	for name, field := range map[string]**string{"importance": &importance, "from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
+		flags.Func(name, "", func(value string) error {
+			if strings.HasPrefix(value, "--") {
+				return errors.New("that is an option, not a value")
+			}
+			if value == "none" && name != "importance" {
+				value = ""
+			}
+			*field = &value
+			return nil
+		})
 	}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if !strings.HasPrefix(arg, "-") {
-			rest = append(rest, arg)
-			continue
+	for {
+		if err := flags.Parse(args); err != nil {
+			// Cut short, as it may quote a whole text that starts with a dash.
+			return change, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
 		}
-		name, value, given := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		field := fields[name]
-		if field == nil && name != "importance" {
-			return change, nil, fail(fmt.Sprintf("%s has no option %.40q", verb, strings.TrimSuffix(arg, "="+value)))
+		if flags.NArg() == 0 {
+			break
 		}
-		if !given {
-			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-				return change, nil, fail(fmt.Sprintf("--%s needs a value", name))
-			}
-			value, args = args[0], args[1:]
+		// Parse stops at what is not an option. More may come after it.
+		rest, args = append(rest, flags.Arg(0)), flags.Args()[1:]
+	}
+	if importance != nil {
+		level, err := memory.ParseImportance(*importance)
+		if err != nil {
+			return change, nil, err
 		}
-		if name == "importance" {
-			level, err := memory.ParseImportance(value)
-			if err != nil {
-				return change, nil, err
-			}
-			change.Importance = &level
-			continue
-		}
-		if value == "none" {
-			value = ""
-		}
-		*field = &value
+		change.Importance = &level
 	}
 	return change, rest, nil
 }
