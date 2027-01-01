@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/cvt"
 	"github.com/creack/pty"
@@ -51,7 +52,9 @@ func Start(cmd *exec.Cmd, width, height int) (*Terminal, error) {
 	go io.Copy(file, t.emulator) // keys, and answers to what the program asks
 	go func() {
 		// The read fails once the program and its children have left.
-		io.Copy(output{t}, file)
+		out := &output{t: t}
+		io.Copy(out, file)
+		t.emulator.Write(out.held)
 		t.err = cmd.Wait()
 		close(t.exited)
 	}()
@@ -62,12 +65,24 @@ func size(width, height int) *pty.Winsize {
 	return &pty.Winsize{Cols: uint16(width), Rows: uint16(height)}
 }
 
-type output struct{ t *Terminal }
+// output draws what the program prints. A read can end in the middle of a
+// character such as 👨‍👩‍👧‍👦, and the emulator would draw its parts as separate
+// characters. So what comes after the last ASCII byte waits for the next read.
+type output struct {
+	t    *Terminal
+	held []byte
+}
 
-func (o output) Write(b []byte) (int, error) {
-	n, err := o.t.emulator.Write(b)
+func (o *output) Write(b []byte) (int, error) {
+	o.held = append(o.held, b...)
+	end := len(o.held)
+	for end > 0 && o.held[end-1] >= utf8.RuneSelf {
+		end--
+	}
+	_, err := o.t.emulator.Write(o.held[:end])
+	o.held = append(o.held[:0], o.held[end:]...)
 	o.t.printed.Store(time.Now().UnixNano())
-	return n, err
+	return len(b), err
 }
 
 var names = map[string]cvt.KeyPressEvent{
