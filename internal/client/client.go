@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -19,7 +20,12 @@ import (
 	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-const startTimeout = 10 * time.Second
+const (
+	startTimeout = 10 * time.Second
+	// callTimeout is far above what any request takes; it only ends the wait
+	// for a daemon that is stuck.
+	callTimeout = 30 * time.Second
+)
 
 // Client is a connection to the daemon that serves one directory.
 type Client struct {
@@ -45,19 +51,23 @@ func New(dir string) *Client {
 // ensure waits until a daemon answers. An empty build accepts any daemon.
 func (c *Client) ensure(build string) error {
 	deadline := time.Now().Add(startTimeout)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
 	var exited chan error // not nil once a daemon was started
+	logged := c.logSize()
 	for {
 		var health api.Health
-		err := c.call("GET", "/health", nil, &health)
+		err := c.send(ctx, "GET", "/health", nil, &health)
 		switch {
 		case err == nil && (build == "" || health.Build == build):
 			return nil
 		case err == nil:
 			// It may already be stopping, so the answer does not matter.
-			_ = c.Shutdown()
+			_ = c.shutdown(ctx)
+		case ctx.Err() != nil: // it took the connection but did not answer
 		case exited == nil:
 			if exited, err = c.start(); err != nil {
-				return fmt.Errorf("starting the daemon: %w", err)
+				return err
 			}
 		}
 		select {
@@ -66,19 +76,25 @@ func (c *Client) ensure(build string) error {
 				exited = nil // another daemon was serving; look again
 				continue
 			}
-			return fmt.Errorf("the daemon did not start: %w\n%s", err, c.logTail())
+			if reason := c.logSince(logged); reason != "" {
+				return fmt.Errorf("the daemon did not start: %s", reason)
+			}
+			return fmt.Errorf("the daemon did not start: %w, and nothing in %s says why", err, api.Log(c.dir))
 		case <-time.After(20 * time.Millisecond):
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the daemon did not answer: %w\n%s", err, c.logTail())
+			return fmt.Errorf("the daemon of %s did not answer in %v. Stop the process \"m1 daemon\" and try again", c.dir, startTimeout)
 		}
 	}
 }
 
 // start runs the daemon detached from this process and its terminal.
 func (c *Client) start() (chan error, error) {
+	unwritable := func(err error) error {
+		return fmt.Errorf("m1 keeps the memories in %s and must be able to write there: %w", c.dir, err)
+	}
 	if err := os.MkdirAll(c.dir, 0o700); err != nil {
-		return nil, err
+		return nil, unwritable(err)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -86,7 +102,7 @@ func (c *Client) start() (chan error, error) {
 	}
 	log, err := os.OpenFile(api.Log(c.dir), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, unwritable(err)
 	}
 	defer log.Close()
 	cmd := exec.Command(exe, "daemon")
@@ -95,25 +111,54 @@ func (c *Client) start() (chan error, error) {
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = detached
 	if err := cmd.Start(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("the daemon did not start: %w", err)
 	}
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
 	return exited, nil
 }
 
-func (c *Client) logTail() string {
+func (c *Client) logSize() int64 {
+	info, err := os.Stat(api.Log(c.dir))
+	if err != nil {
+		return 0
+	}
+	return info.Size()
+}
+
+// logSince returns the last error in the log after the first size bytes, which
+// are about earlier daemons. A crash has no such line: then it is the first one
+// that is not about a normal start or stop.
+func (c *Client) logSince(size int64) string {
 	log, _ := os.ReadFile(api.Log(c.dir))
-	lines := strings.Split(strings.TrimSpace(string(log)), "\n")
-	return strings.Join(lines[max(0, len(lines)-3):], "\n")
+	text := strings.TrimSpace(string(log[min(size, int64(len(log))):]))
+	if i := strings.LastIndex("\n"+text, "\nerror: "); i >= 0 {
+		return text[i+len("error: "):]
+	}
+	for line := range strings.Lines(text) {
+		if !strings.Contains(line, " INFO ") {
+			return strings.TrimSpace(line)
+		}
+	}
+	return ""
 }
 
 // Shutdown asks the daemon to stop. The next Connect starts it again.
-func (c *Client) Shutdown() error { return c.call("POST", "/shutdown", nil, nil) }
+func (c *Client) Shutdown() error { return c.shutdown(context.Background()) }
+
+// shutdown does not use call, which would start a daemon to stop it.
+func (c *Client) shutdown(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, callTimeout)
+	defer cancel()
+	return c.send(ctx, "POST", "/shutdown", nil, nil)
+}
 
 // Add saves a new memory.
 func (c *Client) Add(author string, change memory.Change) (memory.Memory, error) {
 	var out memory.Memory
+	if err := change.CheckText(); err != nil {
+		return out, &api.Error{Message: err.Error()}
+	}
 	err := c.call("POST", "/memories", api.Write{Author: author, Change: change}, &out)
 	return out, err
 }
@@ -122,6 +167,9 @@ func (c *Client) Add(author string, change memory.Change) (memory.Memory, error)
 // the latest, the error is an *api.Error that holds the current memory.
 func (c *Client) Edit(id, author string, change memory.Change, revision int) (memory.Memory, error) {
 	var out memory.Memory
+	if err := change.CheckText(); err != nil {
+		return out, &api.Error{Message: err.Error()}
+	}
 	err := c.call("PUT", "/memories/"+url.PathEscape(id), api.Write{Author: author, Change: change, Revision: revision}, &out)
 	return out, err
 }
@@ -146,6 +194,9 @@ func (c *Client) Get(id string) (memory.Full, error) {
 // Find returns up to limit memories; an empty query returns the latest ones.
 func (c *Client) Find(query string, limit int) ([]memory.Memory, error) {
 	var out []memory.Memory
+	if err := memory.CheckQuery(query); err != nil {
+		return nil, err
+	}
 	err := c.call("GET", fmt.Sprintf("/memories?limit=%d&q=%s", limit, url.QueryEscape(query)), nil, &out)
 	return out, err
 }
@@ -193,16 +244,42 @@ func (c *Client) watch(ctx context.Context, changed func()) {
 	}
 }
 
-// call makes one request. The host in the URL is a placeholder: every
-// request goes to the unix socket.
+// call makes one request, and makes it again while the daemon stops before it
+// could have done anything. Errors never have the URL, which can hold what
+// someone searched for.
 func (c *Client) call(method, path string, in, out any) error {
+	for deadline := time.Now().Add(startTimeout); ; {
+		ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+		err := c.send(ctx, method, path, in, out)
+		cancel()
+		var lost *url.Error // no answer, as opposed to an answer that says no
+		if !errors.As(err, &lost) {
+			return err
+		}
+		var network *net.OpError
+		unsent := errors.As(err, &network) && network.Op == "dial"
+		switch {
+		case !unsent && method != "GET":
+			return fmt.Errorf("the daemon stopped answering: %w. The change may have been saved or not: look with m1 find before you repeat it", lost.Err)
+		case lost.Timeout() || time.Now().After(deadline):
+			return fmt.Errorf("the daemon stopped answering: %w. Nothing was changed. Try again", lost.Err)
+		}
+		if err := c.ensure(""); err != nil {
+			return err
+		}
+	}
+}
+
+// send makes one request. The host in the URL is a placeholder: every
+// request goes to the unix socket.
+func (c *Client) send(ctx context.Context, method, path string, in, out any) error {
 	body := &bytes.Buffer{}
 	if in != nil {
 		if err := json.NewEncoder(body).Encode(in); err != nil {
 			return err
 		}
 	}
-	req, err := http.NewRequest(method, "http://mem1"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, "http://mem1"+path, body)
 	if err != nil {
 		return err
 	}

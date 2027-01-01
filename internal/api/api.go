@@ -41,7 +41,7 @@ func Dir() (string, error) {
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("where the memories are is unknown: %w. Set HOME, or MEM1_DIR to their directory", err)
 	}
 	return filepath.Join(home, ".local", "share", "mem1"), nil
 }

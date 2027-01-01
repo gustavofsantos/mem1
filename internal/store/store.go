@@ -13,10 +13,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gustavofsantos/mem1/internal/memory"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 //go:embed schema.sql
@@ -24,6 +26,9 @@ var schema string
 
 // ErrNotFound means no memory in use has the given id.
 var ErrNotFound = errors.New("memory not found")
+
+// ErrDeleted is the ErrNotFound of a memory that was deleted.
+var ErrDeleted = fmt.Errorf("%w: it was deleted", ErrNotFound)
 
 // ConflictError means the memory changed after the revision being edited.
 type ConflictError struct{ Current memory.Memory }
@@ -68,7 +73,7 @@ func Open(path string) (*Store, error) {
 	db.SetMaxOpenConns(1)
 	if err := migrate(db); err != nil {
 		db.Close()
-		return nil, err
+		return nil, explain(path, err)
 	}
 	return &Store{db}, nil
 }
@@ -76,6 +81,20 @@ func Open(path string) (*Store, error) {
 // schemaVersion grows with each change to the schema. Version 1 was a draft
 // that never left development.
 const schemaVersion = 2
+
+// explain says what to do about a database that did not open.
+func explain(path string, err error) error {
+	var failure *sqlite.Error
+	if errors.As(err, &failure) {
+		switch failure.Code() & 0xff { // the rest is detail about the same problem
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return fmt.Errorf("another program is using %s. Close it and try again", path)
+		case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
+			return fmt.Errorf("%s is damaged or is not a database: %w. Put a backup in its place, or move it away to start empty", path, err)
+		}
+	}
+	return fmt.Errorf("opening %s: %w", path, err)
+}
 
 func migrate(db *sql.DB) error {
 	// Taking a write lock here makes the exclusive lock effective right away.
@@ -151,7 +170,7 @@ func (s *Store) Edit(id, author string, change memory.Change, revision int) (mem
 		return memory.Memory{}, err
 	}
 	if m.Deleted {
-		return memory.Memory{}, ErrNotFound
+		return memory.Memory{}, ErrDeleted
 	}
 	if revision != 0 && revision != m.Revision {
 		return memory.Memory{}, &ConflictError{Current: m}
@@ -325,8 +344,13 @@ func checkCritical(tx *sql.Tx, seq int64, content memory.Content, periods []memo
 
 // Delete hides a memory.
 func (s *Store) Delete(id string) error {
-	res, err := s.db.Exec("UPDATE memories SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", time.Now().UnixMilli(), id)
-	return affected(res, err)
+	err := affected(s.db.Exec("UPDATE memories SET deleted_at = ? WHERE id = ? AND deleted_at IS NULL", time.Now().UnixMilli(), id))
+	if errors.Is(err, ErrNotFound) {
+		if _, _, err := get(s.db, id); err == nil {
+			return ErrDeleted
+		}
+	}
+	return err
 }
 
 // Restore undoes Delete.
@@ -385,7 +409,7 @@ func (s *Store) Get(id string) (memory.Full, error) {
 		return memory.Full{}, err
 	}
 	if m.Deleted {
-		return memory.Full{}, ErrNotFound
+		return memory.Full{}, ErrDeleted
 	}
 	full := memory.Full{Memory: m}
 	for _, ref := range memory.Refs(m.Fact + "\n" + m.Details) {
@@ -467,12 +491,17 @@ func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
 		where += " AND latest.seq IN (SELECT seq FROM tags WHERE tag = ? OR (tag > ? AND tag < ?))"
 		args = append(args, tag, tag+"/", tag+"0") // "0" follows "/" in ASCII
 	}
-	if words := strings.TrimSpace(memory.WithoutTags(text)); words != "" {
+	words := strings.TrimSpace(memory.WithoutTags(text))
+	match := matchExpr(words)
+	if words != "" && match == "" && len(args) == 0 {
+		return []memory.Memory{}, nil // only punctuation, which is not indexed
+	}
+	if match != "" {
 		// What ended is no longer important. A word in the fact says more
 		// about a memory than one in the details.
 		where = "JOIN search ON search.rowid = latest.seq " + where + ` AND search MATCH ?
 			ORDER BY CASE WHEN valid_until < ? THEN 0 ELSE importance END DESC, bm25(search, 2, 1), latest.seq DESC`
-		args = append(args, matchExpr(words), memory.Today())
+		args = append(args, match, memory.Today())
 	} else {
 		where += " ORDER BY created_at DESC, r_seq DESC"
 	}
@@ -480,10 +509,14 @@ func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
 }
 
 // matchExpr builds an FTS5 query where any word may match. Longer words also
-// match as prefixes, so "daemon" finds "daemons".
+// match as prefixes, so "daemon" finds "daemons". It is empty if no word has a
+// letter or a number: the comma of "#tag, " is not a word to look for.
 func matchExpr(words string) string {
 	var terms []string
 	for w := range strings.FieldsSeq(words) {
+		if !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
+			continue
+		}
 		term := `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
 		if utf8.RuneCountInString(w) >= 4 {
 			term += "*"

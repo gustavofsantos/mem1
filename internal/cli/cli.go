@@ -2,15 +2,17 @@
 package cli
 
 import (
+	"bufio"
 	"embed"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/gustavofsantos/mem1/internal/api"
@@ -32,9 +34,17 @@ const maxInput = 256 << 10
 // maxResults keeps the output of find small: agents pay for every line.
 const maxResults = 10
 
+// stdout is written at the end of Run, which reports when that fails.
+var stdout = bufio.NewWriter(os.Stdout)
+
 // Run executes one command and returns the process exit code.
 func Run(args []string) int {
-	if err := run(args); err != nil {
+	err := run(args)
+	// The output comes first, also when it ends in an error.
+	if failure := stdout.Flush(); failure != nil && err == nil {
+		err = fmt.Errorf("could not print the output: %w", failure)
+	}
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		return 1
 	}
@@ -81,11 +91,14 @@ var commands = map[string]func(dir string, args []string) error{
 			return err
 		}
 		if len(rest) > 0 {
-			return stdinUsage("add")
+			return stdinUsage("the text is not an argument", "add")
 		}
 		text, err := readText("add")
 		if err != nil {
 			return err
+		}
+		if strings.TrimSpace(text) == "" {
+			return stdinUsage("the fact is missing, because stdin is empty. Nothing was saved", "add")
 		}
 		setText(&change, text)
 		c, err := client.Connect(dir)
@@ -96,16 +109,15 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		fmt.Println(m.ID)
-		return nil
+		return printID(m.ID)
 	},
 	"edit": func(dir string, args []string) error {
 		change, rest, err := options("edit", args)
 		if err != nil {
 			return err
 		}
-		if len(rest) != 1 {
-			return stdinUsage("edit k3f9x2")
+		if len(rest) > 1 {
+			return stdinUsage("edit takes one id, and the text is not an argument", "edit k3f9x2")
 		}
 		id, err := oneID("edit", rest)
 		if err != nil {
@@ -120,7 +132,7 @@ var commands = map[string]func(dir string, args []string) error{
 			if strings.TrimSpace(text) != "" {
 				setText(&change, text)
 			} else if !onlyOptions {
-				return stdinUsage("edit " + id)
+				return stdinUsage("nothing to change: there is no option, and stdin is empty", "edit "+id)
 			}
 		}
 		c, err := client.Connect(dir)
@@ -130,8 +142,7 @@ var commands = map[string]func(dir string, args []string) error{
 		if _, err := c.Edit(id, author(), change, 0); err != nil {
 			return explain(err, id)
 		}
-		fmt.Println(id)
-		return nil
+		return printID(id)
 	},
 	"delete": func(dir string, args []string) error {
 		id, err := oneID("delete", args)
@@ -145,8 +156,7 @@ var commands = map[string]func(dir string, args []string) error{
 		if err := c.Delete(id); err != nil {
 			return explain(err, id)
 		}
-		fmt.Println(id)
-		return nil
+		return printID(id)
 	},
 	"show": func(dir string, args []string) error {
 		id, err := oneID("show", args)
@@ -161,12 +171,12 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return explain(err, id)
 		}
-		printMemory(os.Stdout, m)
+		printMemory(stdout, m)
 		return nil
 	},
 	"find": func(dir string, args []string) error {
 		query := strings.TrimSpace(strings.Join(args, " "))
-		if strings.HasPrefix(query, "--") {
+		if slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "--") }) {
 			return errors.New(`find has no options. Use: m1 find "words #tag". See: m1 guide find`)
 		}
 		c, err := client.Connect(dir)
@@ -177,7 +187,7 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		out := &printer{w: os.Stdout, today: memory.Today()}
+		out := &printer{w: stdout, today: memory.Today()}
 		out.section("CRITICAL", notices.Critical)
 		if query == "#" {
 			tags, err := c.Tags()
@@ -206,7 +216,11 @@ var commands = map[string]func(dir string, args []string) error{
 		case !any:
 			out.note(`Nothing found. See the tags in use with: m1 find "#"`)
 		case len(found) > maxResults:
-			out.note("There are more. Use fewer words or add a #tag to narrow it down.")
+			if query == "" {
+				out.note("There are more. Search with words or a #tag.")
+			} else {
+				out.note("There are more. Use fewer words or add a #tag to narrow it down.")
+			}
 		}
 		return nil
 	},
@@ -220,14 +234,14 @@ func printGuide(dir string, pages []string) error {
 		if err != nil || len(pages) > 1 {
 			return fmt.Errorf("the guide has no page %q. Its pages are find, show, add, edit, delete and dates", strings.Join(pages, " "))
 		}
-		_, err = os.Stdout.Write(page)
+		_, err = stdout.Write(page)
 		return err
 	}
 	page, err := guide.ReadFile("guide/guide.txt")
 	if err != nil {
 		return err
 	}
-	os.Stdout.Write(page)
+	stdout.Write(page)
 	c, err := client.Connect(dir)
 	if err != nil {
 		return err
@@ -236,7 +250,7 @@ func printGuide(dir string, pages []string) error {
 	if err != nil {
 		return err
 	}
-	out := &printer{w: os.Stdout, today: memory.Today(), started: true}
+	out := &printer{w: stdout, today: memory.Today(), started: true}
 	out.section("CRITICAL", notices.Critical)
 	out.section("DATES", notices.Dates)
 	return nil
@@ -245,31 +259,42 @@ func printGuide(dir string, pages []string) error {
 // options reads the options of add and edit, which may come before or after
 // the id. An option that is not given stays nil.
 func options(verb string, args []string) (change memory.Change, rest []string, err error) {
-	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
-	flags.SetOutput(io.Discard)
-	flags.Func("importance", "", func(name string) error {
-		level, err := memory.ParseImportance(name)
-		change.Importance = &level
-		return err
-	})
-	for name, field := range map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
-		flags.Func(name, "", func(value string) error {
-			if value == "none" {
-				value = ""
+	fields := map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule}
+	fail := func(problem string) error {
+		return fmt.Errorf("%s. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", problem, verb, verb)
+	}
+	for len(args) > 0 {
+		arg := args[0]
+		args = args[1:]
+		if !strings.HasPrefix(arg, "-") {
+			rest = append(rest, arg)
+			continue
+		}
+		name, value, given := strings.Cut(strings.TrimLeft(arg, "-"), "=")
+		field := fields[name]
+		if field == nil && name != "importance" {
+			return change, nil, fail(fmt.Sprintf("%s has no option %.40q", verb, strings.TrimSuffix(arg, "="+value)))
+		}
+		if !given {
+			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
+				return change, nil, fail(fmt.Sprintf("--%s needs a value", name))
 			}
-			*field = &value
-			return nil
-		})
-	}
-	for {
-		if err := flags.Parse(args); err != nil {
-			return change, nil, fmt.Errorf("%w\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
+			value, args = args[0], args[1:]
 		}
-		if flags.NArg() == 0 {
-			return change, rest, nil
+		if name == "importance" {
+			level, err := memory.ParseImportance(value)
+			if err != nil {
+				return change, nil, err
+			}
+			change.Importance = &level
+			continue
 		}
-		rest, args = append(rest, flags.Arg(0)), flags.Args()[1:]
+		if value == "none" {
+			value = ""
+		}
+		*field = &value
 	}
+	return change, rest, nil
 }
 
 func setText(change *memory.Change, text string) {
@@ -282,33 +307,54 @@ func oneID(verb string, args []string) (string, error) {
 		return "", fmt.Errorf("%s takes one id: m1 %s k3f9x2", verb, verb)
 	}
 	// Agents copy ids along with the marks around them.
-	return strings.ToLower(strings.Trim(args[0], "![]")), nil
+	id := strings.ToLower(strings.TrimFunc(args[0], func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }))
+	if !idRE.MatchString(id) {
+		return "", fmt.Errorf("%.40q is not an id, which is 6 letters and digits, such as k3f9x2. Search with: m1 find", args[0])
+	}
+	return id, nil
+}
+
+var idRE = regexp.MustCompile("^[0-9a-z]{6}$")
+
+// printID ends a command that wrote something. Who does not see the id must
+// not think that nothing was written.
+func printID(id string) error {
+	if _, err := fmt.Println(id); err != nil {
+		return fmt.Errorf("the change to %s was saved, but printing the id failed: %w", id, err)
+	}
+	return nil
 }
 
 func readText(command string) (string, error) {
 	if isTerminal(os.Stdin) {
-		return "", stdinUsage(command)
+		return "", stdinUsage("the text comes from stdin, not from the keyboard", command)
 	}
 	text, err := io.ReadAll(io.LimitReader(os.Stdin, maxInput+1))
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("reading the text from stdin: %w. Nothing was saved", err)
 	}
 	if len(text) > maxInput {
-		return "", errors.New("the text is too long. Nothing was saved")
+		return "", fmt.Errorf("the text has more than %d KiB; the fact takes %d characters and the details %d. Nothing was saved",
+			maxInput>>10, memory.MaxFact, memory.MaxDetails)
 	}
 	return string(text), nil
 }
 
 // stdinUsage explains the only way to pass text. As an argument, the shell
 // would run anything between backticks before m1 could see it.
-func stdinUsage(command string) error {
-	return fmt.Errorf("the text comes from stdin:\n\nm1 %s <<'EOF'\nThe fact, in one sentence. #tag\n\nDetails, if needed.\nEOF", command)
+func stdinUsage(problem, command string) error {
+	return fmt.Errorf("%s. The text comes from stdin:\n\nm1 %s <<'EOF'\nThe fact, in one sentence. #tag\n\nDetails, if needed.\nEOF", problem, command)
 }
 
 func explain(err error, id string) error {
 	var failure *api.Error
-	if errors.As(err, &failure) && failure.Message == "memory not found" {
-		return fmt.Errorf("no memory has the id %q. Search with: m1 find", id)
+	if errors.As(err, &failure) {
+		switch failure.Message {
+		case "memory not found":
+			return fmt.Errorf("no memory has the id %q. Search with: m1 find", id)
+		case "memory not found: it was deleted":
+			return fmt.Errorf("the memory %s was deleted. Search with: m1 find", id)
+		}
 	}
 	return err
 }

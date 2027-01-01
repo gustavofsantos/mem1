@@ -1,6 +1,9 @@
 package memory
 
 import (
+	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,7 +45,8 @@ func parse(date string) time.Time {
 
 func (v Validity) check() (Validity, error) {
 	for _, d := range []struct{ name, date string }{{"from", v.From}, {"until", v.Until}} {
-		if _, err := time.Parse(time.DateOnly, d.date); d.date != "" && err != nil {
+		// Years before 1000 are typing mistakes, and year 1 means "not set" to rrule.
+		if _, err := time.Parse(time.DateOnly, d.date); d.date != "" && (err != nil || d.date < "1000") {
 			return v, Errorf("%s is a date such as 2027-01-15, not %q. Nothing was saved.", d.name, d.date)
 		}
 	}
@@ -59,18 +63,28 @@ func (v Validity) check() (Validity, error) {
 	if strings.ContainsAny(v.RRule, "\n ") {
 		return v, bad("it has spaces")
 	}
+	// The parser takes these, but they would be ignored.
+	switch has := func(name string) bool { return strings.Contains(v.RRule, name+"=") }; {
+	case has("DTSTART"):
+		return v, bad("use from in place of DTSTART")
+	case has("COUNT"), has("UNTIL"):
+		return v, bad("use until in place of COUNT and UNTIL")
+	case has("BYHOUR"), has("BYMINUTE"), has("BYSECOND"):
+		return v, bad("memories apply on whole days; remove BYHOUR, BYMINUTE and BYSECOND")
+	}
 	o, err := rrule.StrToROption(v.RRule)
 	if err != nil {
-		return v, bad(err.Error())
+		return v, bad(ruleProblem(err))
+	}
+	if o.Interval == 0 && strings.Contains(v.RRule, "INTERVAL=") {
+		return v, bad("INTERVAL starts at 1")
 	}
 	if _, err := rrule.NewRRule(*o); err != nil {
 		return v, bad(err.Error())
 	}
 	switch {
-	case o.Freq > rrule.DAILY || len(o.Byhour)+len(o.Byminute)+len(o.Bysecond) > 0:
+	case o.Freq > rrule.DAILY:
 		return v, bad("memories apply on whole days, so FREQ is YEARLY, MONTHLY, WEEKLY or DAILY")
-	case o.Count > 0 || !o.Until.IsZero():
-		return v, bad("use until in place of COUNT and UNTIL")
 	case v.From == "" && o.Interval > 1:
 		return v, bad("INTERVAL counts from a date; set from")
 	case v.From == "" && o.Freq != rrule.DAILY && len(o.Byweekday)+len(o.Bymonthday)+len(o.Byyearday)+len(o.Byeaster) == 0:
@@ -79,9 +93,24 @@ func (v Validity) check() (Validity, error) {
 	// The longest wait for a day that exists is for a February 29.
 	start := max(v.From, Today())
 	if v.Until == "" && len(v.Periods(start, 8*366)) == 0 {
-		return v, bad("no day matches it")
+		return v, bad("no day in the next 8 years matches it")
 	}
 	return v, nil
+}
+
+// ruleProblem says what is wrong with a rule in words that do not depend on
+// knowing the parser.
+func ruleProblem(err error) string {
+	var number *strconv.NumError
+	switch {
+	case errors.As(err, &number):
+		return fmt.Sprintf("%q is not a valid number", number.Num)
+	case err.Error() == "wrong format":
+		return "each part is NAME=VALUE, with one ; between parts"
+	case strings.HasPrefix(err.Error(), "undefined weekday"):
+		return err.Error() + "; the days are MO, TU, WE, TH, FR, SA and SU"
+	}
+	return err.Error()
 }
 
 // Periods returns the periods that touch the days after start, in order.
@@ -149,6 +178,12 @@ func (v Validity) Label(today string) string {
 		periods = v.Periods(today, days)
 	}
 	if len(periods) == 0 {
+		switch {
+		case v.From > today:
+			return "from " + date(v.From)
+		case v.RRule != "" && v.Until == "":
+			return "not in the next 8 years"
+		}
 		return "ended"
 	}
 	p := periods[0]

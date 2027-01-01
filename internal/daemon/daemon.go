@@ -69,7 +69,7 @@ func Run(dir string, idle time.Duration) error {
 		return err
 	}
 
-	d := &daemon{store: st, build: api.Build(), stop: make(chan struct{}), watchers: map[chan struct{}]bool{}}
+	d := &daemon{dir: dir, store: st, build: api.Build(), stop: make(chan struct{}), watchers: map[chan struct{}]bool{}}
 	srv := &http.Server{Handler: d.handler()}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -111,18 +111,22 @@ func acquire(dir, socket string) (*os.File, error) {
 		if err == nil {
 			return lock, nil
 		}
+		if file := (*os.PathError)(nil); errors.As(err, &file) {
+			return nil, err // the file did not open, so waiting does not help
+		}
 		if conn, err := net.Dial("unix", socket); err == nil {
 			conn.Close()
 			return nil, nil
 		}
 		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("another daemon holds %s: %w", dir, err)
+			return nil, fmt.Errorf("another m1 daemon holds %s but does not answer (%w). Stop that process and try again", dir, err)
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 type daemon struct {
+	dir      string
 	store    *store.Store
 	build    string
 	stop     chan struct{}
@@ -154,7 +158,7 @@ func (d *daemon) handler() http.Handler {
 	d.lastSeen = time.Now()
 	mux := http.NewServeMux()
 	read := func(pattern string, h func(*http.Request) (any, error)) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { respond(w, r, h) })
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { d.respond(w, r, h) })
 	}
 	write := func(pattern string, h func(*http.Request) (any, error)) {
 		read(pattern, func(r *http.Request) (any, error) {
@@ -255,7 +259,7 @@ func decode(r *http.Request) (api.Write, error) {
 	return in, nil
 }
 
-func respond(w http.ResponseWriter, r *http.Request, h func(*http.Request) (any, error)) {
+func (d *daemon) respond(w http.ResponseWriter, r *http.Request, h func(*http.Request) (any, error)) {
 	v, err := h(r)
 	status := http.StatusOK
 	if err != nil {
@@ -272,6 +276,10 @@ func respond(w http.ResponseWriter, r *http.Request, h func(*http.Request) (any,
 			status = http.StatusNotFound
 		default:
 			status = http.StatusInternalServerError
+			out.Message = fmt.Sprintf("%s failed: %v", filepath.Join(d.dir, "mem1.db"), err)
+			if r.Method != http.MethodGet {
+				out.Message += ". Nothing was saved."
+			}
 			// The pattern, not the URL: a URL can hold what someone searched for.
 			slog.Error("request failed", "route", r.Pattern, "error", err)
 		}
