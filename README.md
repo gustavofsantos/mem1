@@ -11,7 +11,7 @@ Posts hold one idea in at most 280 characters, and a thread joins several.
 Needs Go 1.27 or newer. The interface uses [Nerd Font](https://www.nerdfonts.com) icons.
 
 ```sh
-git clone -b develop https://github.com/gustavofsantos/mem1
+git clone https://github.com/gustavofsantos/mem1
 cd mem1 && go install .
 ```
 
