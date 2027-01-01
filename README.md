@@ -1,5 +1,21 @@
 # mem1
 
+```text
+   .-----.         .-----.
+ .'       '._____.'       '.
+/          /     \          \
+|         |       |         |
+|         | o   o |         |
+\          \     /          /
+ '.       .'|---|'.       .'
+   '-----'  |---|  '-----'
+            |---|
+            |---|
+            '---'
+
+          m e m 1
+```
+
 A long-term memory for your coding agents, whichever they are, and for you.
 It lives in your terminal, and everything stays on your computer.
 
