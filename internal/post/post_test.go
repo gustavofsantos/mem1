@@ -13,16 +13,18 @@ func TestSplit(t *testing.T) {
 		want     []string
 		err      string
 	}{
-		{"single", "  oi\n", []string{"oi"}, ""},
-		{"thread", "um\n---\r\ndois\nlinhas\n --- \n", []string{"um", "dois\nlinhas"}, ""},
+		{"single", "  hi\n", []string{"hi"}, ""},
+		{"thread", "one\n---\r\ntwo\nlines\n --- \n", []string{"one", "two\nlines"}, ""},
 		{"dashes inside a line stay", "a --- b", []string{"a --- b"}, ""},
 		{"limit counts characters, not bytes", full, []string{full}, ""},
 		{"decomposed accents count once", strings.Repeat("e\u0301", MaxChars), []string{full}, ""},
-		{"too long", "ok\n---\n" + full + "x", nil, "o post 2 tem 281 caracteres"},
-		{"too many", strings.Repeat("x\n---\n", 11), nil, "são 11 posts"},
-		{"empty", " \n---\n", nil, "vazio"},
+		{"too long", "ok\n---\n" + full + "x", nil, "post 2 has 281 characters"},
+		{"too many", strings.Repeat("x\n---\n", 11), nil, "11 posts"},
+		{"empty", " \n---\n", nil, "empty"},
 		{"escape sequence", "\x1b[2J", nil, "U+001B"},
 		{"invalid utf-8", "\xff", nil, "UTF-8"},
+		{"quote of a title", "![[My note]]", nil, "![[My note]] does not name a post"},
+		{"shell brackets", "[[ -f x ]] && y", []string{"[[ -f x ]] && y"}, ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -41,14 +43,21 @@ func TestSplit(t *testing.T) {
 }
 
 func TestLenCountsURLsAs23(t *testing.T) {
-	if n := Len("ver https://example.com/" + strings.Repeat("a", 500)); n != 4+23 {
+	if n := Len("see https://example.com/" + strings.Repeat("a", 500)); n != 4+23 {
 		t.Fatalf("got %d", n)
 	}
 }
 
 func TestTags(t *testing.T) {
-	got := Tags("#Decisão sobre (#mem1-v2) #decisao issue #42 `#include` https://x.dev/#frag a#b #c")
-	if want := []string{"decisao", "mem1-v2", "c"}; !slices.Equal(got, want) {
+	got := Tags("#Decisão on (#mem1-v2) #decisao issue #42 `#include` https://x.dev/#frag a#b #checkout/Charge/ #c")
+	if want := []string{"decisao", "mem1-v2", "checkout/charge", "c"}; !slices.Equal(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRefs(t *testing.T) {
+	got := Refs("see [[k3f9x2]] and ![[p7m1qa]], not [[nope]]")
+	if want := []Ref{{"k3f9x2", false}, {"p7m1qa", true}}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
