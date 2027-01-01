@@ -20,9 +20,7 @@ If you prefer to read and edit on a screen with keys, run `m1` alone and read
 
 ## Start here
 
-If the terminal does not find `m1`, [install it](../README.md#install) first.
-
-Save a memory. Copy all three lines. (In fish, see [Save a memory](#save-a-memory).)
+Save a memory. Copy all three lines.
 
 ```sh
 m1 add <<'EOF'
@@ -53,9 +51,6 @@ Change it in your editor:
 ```sh
 m1 edit k3f9x2
 ```
-
-If Vim opens and you do not know it, here is
-[how to write, save and quit](tui.md#write-a-memory).
 
 That is enough for most days. Use the rest of this page when you need it. In the
 examples, replace `k3f9x2` and `h7k2mx` with your own ids.
@@ -280,9 +275,6 @@ nobody trusts it without checking:
 m1 feedback k3f9x2 wrong --reason 'The reset did not run last Sunday.'
 ```
 
-Do not use an apostrophe in the reason: write `did not`, not `didn't`. It would
-end the quotes.
-
 | Say | When | Reason |
 | --- | --- | --- |
 | `helped` | it changed what you did | no |
@@ -314,7 +306,6 @@ m1 says what is wrong and what to do next. If it says
 | What you see | What to do |
 | --- | --- |
 | "the text comes from stdin" | The text does not go after the command. Use `<<'EOF'`, as in [Save a memory](#save-a-memory). |
-| The terminal waits and shows `>`, `heredoc>` or `quote>` | If you were writing a text with `<<'EOF'`, type `EOF` alone on a line, with no spaces, and press `enter`. Otherwise, a quote is not closed: press `ctrl+c` and try again. |
 | "the fact has … characters; the limit is 140" | Shorten the first sentence. Or move part of it to the details, after an empty line. |
 | `m1 find #tag` shows the latest memories instead | Use quotes: `m1 find "#tag"` |
 | "is not an id" | An id has 6 letters and digits. Get it with `m1 find`. |

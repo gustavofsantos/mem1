@@ -151,16 +151,6 @@ Refs: k3f9x2
 Save and quit the editor, and the memory is in the list. To give up, quit
 without saving.
 
-**If you never chose an editor, Vim probably opens.** This is all you need:
-
-| To | Press |
-| --- | --- |
-| start to write | `i` |
-| save and quit | `esc`, then type `:wq` and press `enter` |
-| give up | `esc`, then type `:q!` and press `enter` |
-
-To use another one, see [Choose your editor](#choose-your-editor).
-
 | Part | What to write |
 | --- | --- |
 | First paragraph | The **fact**: one sentence that makes sense on its own. At most 140 characters. The list shows only this. |
