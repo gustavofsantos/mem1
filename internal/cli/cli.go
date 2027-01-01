@@ -18,7 +18,9 @@ import (
 	"github.com/gustavofsantos/mem1/internal/tui"
 )
 
-//go:embed guide.txt
+// guide is all an agent needs to know. It is also a valid skill file.
+//
+//go:embed SKILL.md
 var guide string
 
 // maxInput is far above any valid text; it only stops a runaway pipe.
@@ -55,15 +57,15 @@ func run(args []string) error {
 
 	verb, args := args[0], args[1:]
 	switch verb {
-	case "help", "-h", "--help":
+	case "guide", "help", "-h", "--help":
 		fmt.Print(guide)
 		return nil
-	case "daemon": // started by the client; not in the guide
+	case "daemon": // started by the client; people and agents never need it
 		return daemon.Run(dir, daemon.IdleTimeout)
 	}
 	command, ok := commands[verb]
 	if !ok {
-		return fmt.Errorf("unknown command %q. Run mem1 to see them all", verb)
+		return fmt.Errorf("unknown command %q. See them all with: mem1 guide", verb)
 	}
 	return command(dir, args)
 }

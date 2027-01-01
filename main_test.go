@@ -114,14 +114,18 @@ func TestErrorsTeach(t *testing.T) {
 	m.fails("empty", "", "add")
 	m.fails("has 281 characters", strings.Repeat("x", 281), "add")
 	m.fails("mem1 find", "", "show", "zzzzzz")
-	m.fails("Run mem1", "", "list")
+	m.fails("mem1 guide", "", "list")
 	m.fails("no options", "", "find", "--tag", "x")
 }
 
 func TestGuideForAgents(t *testing.T) {
 	m := setup(t)
-	if guide := m.ok(""); guide != m.ok("", "--help") || !strings.Contains(guide, "mem1 add <<'EOF'") {
-		t.Errorf("guide:\n%s", guide)
+	guide := m.ok("", "guide")
+	if !strings.HasPrefix(guide, "---\nname: mem1\ndescription: ") {
+		t.Errorf("not a skill file:\n%s", guide)
+	}
+	if m.ok("") != guide || m.ok("", "--help") != guide {
+		t.Error("mem1 and mem1 --help do not print the guide")
 	}
 	if _, err := os.Stat(filepath.Join(m.dir, "mem1.db")); err == nil {
 		t.Error("reading the guide started the daemon")
