@@ -169,6 +169,18 @@ func (s *Store) Edit(id, author string, change memory.Change, revision int) (mem
 	return m, tx.Commit()
 }
 
+// freeMilli returns the first millisecond from now on that no revision has.
+// Two writes can happen in the same one, and the latest must still come first.
+func freeMilli(tx *sql.Tx, now int64) (int64, error) {
+	for ; ; now++ {
+		var taken bool
+		err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM revisions WHERE created_at = ?)", now).Scan(&taken)
+		if err != nil || !taken {
+			return now, err
+		}
+	}
+}
+
 // revise adds the next revision of m and indexes it.
 func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memory.Content) (memory.Memory, error) {
 	for _, ref := range memory.Refs(content.Fact + "\n" + content.Details) {
@@ -184,7 +196,11 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 		return m, err
 	}
 	m.Content, m.Author, m.Revision = content, author, m.Revision+1
-	m.RevisedAt = time.UnixMilli(time.Now().UnixMilli())
+	now, err := freeMilli(tx, time.Now().UnixMilli())
+	if err != nil {
+		return m, err
+	}
+	m.RevisedAt = time.UnixMilli(now)
 	type statement struct {
 		sql  string
 		args []any
