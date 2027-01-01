@@ -38,6 +38,7 @@ are; `esc` goes back.
 Writing opens your editor: `$VISUAL`, `$EDITOR`, or else Neovim if it is
 installed. Save and quit to keep the memory. Quit without saving, or with
 `:cq`, and nothing changes; what you had saved to the file is there next time.
+`m1 edit <id>` opens one memory in your editor without the interface.
 
 Colors come from your terminal theme.
 
@@ -75,7 +76,12 @@ These are all the commands:
 m1 find [query]         search; "#tag" filters, "#" lists tags
 m1 show <id>            one memory, with its details and references
 m1 add [options]        save a memory, read from stdin; prints its id
-m1 edit <id> [options]  change a memory; text from stdin, if any
+m1 edit <id>            change a memory in your editor
+m1 edit set <id> [options]
+                        replace what the options give; --text reads stdin
+m1 edit add <id> --ref <id>
+m1 edit remove <id> --ref <id>
+                        change the set of references
 m1 delete <id>          remove a memory
 m1 guide [page]         the manual, one page at a time
 ```
@@ -96,8 +102,8 @@ EOF
 - **Fact**: the first paragraph, at most 140 characters. Searches show only it.
 - **Details**: the rest, optional, at most 600 characters.
 - **Tags**: `#checkout/charge` is also found as `#checkout`.
-- **References**: `[[k3f9x2]]` refers to another memory; `m1 show` prints its
-  current fact.
+- **References**: `--ref k3f9x2` refers to another memory; `m1 show` prints its
+  current fact. Repeat it for each one.
 - **Importance**: `normal`, `high` (first in the searches it matches) or
   `critical` (on top of every search while it applies, at most 5 at a time).
 - **Validity**: `--from` and `--until` are ISO 8601 dates, both included.
@@ -115,7 +121,7 @@ process starts by itself and stops after 30 minutes without use.
 Data is in `~/.local/share/mem1`, or in `$MEM1_DIR`:
 
 - `mem1.db`: every revision, and the memories you deleted
-- `mem1-version2.db`: a copy from before an update that changed `mem1.db`, if
+- `mem1-version3.db`, or another number: a copy from before an update that changed `mem1.db`, if
   there was one. Delete it when you no longer want it
 - `drafts/`: what you have not saved yet
 - `daemon.log`: starts, stops and errors, never the text of a memory

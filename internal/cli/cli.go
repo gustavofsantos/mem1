@@ -9,12 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/charmbracelet/x/term"
 	"github.com/gustavofsantos/mem1/internal/api"
@@ -59,7 +57,7 @@ func run(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		if harness() != "" || !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
+		if !person() {
 			return printGuide(dir, nil)
 		}
 		c, err := client.Connect(dir)
@@ -100,7 +98,7 @@ func version() string {
 
 var commands = map[string]func(dir string, args []string) error{
 	"add": func(dir string, args []string) error {
-		change, rest, err := options("add", args)
+		change, _, rest, err := options("add", args)
 		if err != nil {
 			return err
 		}
@@ -126,28 +124,37 @@ var commands = map[string]func(dir string, args []string) error{
 		return printID(m.ID)
 	},
 	"edit": func(dir string, args []string) error {
-		change, rest, err := options("edit", args)
+		// No id is one of these words: remove has an o, which ids do not.
+		if len(args) == 0 || !slices.Contains([]string{"set", "add", "remove"}, args[0]) {
+			return editor(dir, args)
+		}
+		verb := "edit " + args[0]
+		change, text, rest, err := options(verb, args[1:])
 		if err != nil {
 			return err
 		}
-		if len(rest) > 1 {
-			return stdinUsage("edit takes one id, and the text is not an argument", "edit k3f9x2")
+		if verb == "edit set" && len(rest) > 1 {
+			return stdinUsage("edit set takes one id, and the text is not an argument", "edit set k3f9x2 --text")
 		}
-		id, err := oneID("edit", rest)
+		id, err := oneID(verb, rest)
 		if err != nil {
 			return err
 		}
-		onlyOptions := change != (memory.Change{})
-		if !onlyOptions || !isTerminal(os.Stdin) {
-			text, err := readText("edit " + id)
+		switch {
+		case text:
+			command := verb + " " + id + " --text"
+			text, err := readText(command)
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(text) != "" {
-				setText(&change, text)
-			} else if !onlyOptions {
-				return stdinUsage("nothing to change: there is no option, and stdin is empty", "edit "+id)
+			if strings.TrimSpace(text) == "" {
+				return stdinUsage("the fact is missing, because stdin is empty. Nothing was saved", command)
 			}
+			setText(&change, text)
+		case change == memory.Change{} && verb == "edit set":
+			return stdinUsage("nothing to change: give an option, or --text to read the text", verb+" "+id+" --text")
+		case change == memory.Change{}:
+			return fmt.Errorf("nothing to change: m1 %s %s --ref <id>", verb, id)
 		}
 		c, err := client.Connect(dir)
 		if err != nil {
@@ -270,13 +277,55 @@ func printGuide(dir string, pages []string) error {
 	return nil
 }
 
-// options reads the options of add and edit, which may come before or after
-// the id. An option that is not given stays nil.
-func options(verb string, args []string) (change memory.Change, rest []string, err error) {
+// editor is m1 edit <id>, for people: agents have set, add and remove.
+func editor(dir string, args []string) error {
+	if slices.ContainsFunc(args, func(arg string) bool { return strings.HasPrefix(arg, "-") }) {
+		return errors.New("the options of edit come after set, add or remove: m1 edit set k3f9x2 --importance high\nSee: m1 guide edit")
+	}
+	if len(args) > 1 {
+		return stdinUsage("edit takes set, add or remove and one id, and the text is not an argument", "edit set k3f9x2 --text")
+	}
+	id, err := oneID("edit", args)
+	if err != nil {
+		return err
+	}
+	if !person() {
+		return stdinUsage("m1 edit "+id+" opens an editor, for a person in a terminal. Use set, with --text or the options to change", "edit set "+id+" --text")
+	}
+	c, err := client.Connect(dir)
+	if err != nil {
+		return err
+	}
+	if err := tui.Edit(c, dir, id); err != nil {
+		return explain(err, id)
+	}
+	return printID(id)
+}
+
+// options reads the options of a command, which may come before or after the
+// id. An option that is not given stays nil. text is whether the text is in
+// stdin, which only edit set has to say.
+func options(command string, args []string) (change memory.Change, text bool, rest []string, err error) {
 	var importance *string
-	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
+	var refs []string
+	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	flags.SetOutput(io.Discard) // Run prints the error
-	for name, field := range map[string]**string{"importance": &importance, "from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
+	fields := map[string]**string{"importance": &importance, "from": &change.From, "until": &change.Until, "rrule": &change.RRule}
+	names := "options of " + command + " are --importance, --from, --until, --rrule and --ref"
+	switch command {
+	case "edit set":
+		flags.BoolVar(&text, "text", false, "")
+		names = "options of edit set are --text, --importance, --from, --until, --rrule and --ref"
+	case "edit add", "edit remove":
+		fields = nil
+		names = "only option of " + command + " is --ref"
+	}
+	page, _, _ := strings.Cut(command, " ")
+	flags.Func("ref", "", func(value string) error {
+		refs = append(refs, value)
+		return nil
+	})
+	for name, field := range fields {
 		flags.Func(name, "", func(value string) error {
 			if strings.HasPrefix(value, "--") {
 				return errors.New("that is an option, not a value")
@@ -291,7 +340,7 @@ func options(verb string, args []string) (change memory.Change, rest []string, e
 	for {
 		if err := flags.Parse(args); err != nil {
 			// Cut short, as it may quote a whole text that starts with a dash.
-			return change, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
+			return change, false, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe %s. See: m1 guide %s", err, names, page)
 		}
 		if flags.NArg() == 0 {
 			break
@@ -302,11 +351,31 @@ func options(verb string, args []string) (change memory.Change, rest []string, e
 	if importance != nil {
 		level, err := memory.ParseImportance(*importance)
 		if err != nil {
-			return change, nil, err
+			return change, false, nil, err
 		}
 		change.Importance = &level
 	}
-	return change, rest, nil
+	if refs == nil {
+		return change, text, rest, nil
+	}
+	ids := ""
+	if command == "edit add" || command == "edit remove" || !slices.Equal(refs, []string{"none"}) {
+		for i, ref := range refs {
+			if refs[i], err = memory.ParseID(ref); err != nil {
+				return change, false, nil, fmt.Errorf("--ref: %w\nNothing was saved", err)
+			}
+		}
+		ids = strings.Join(refs, " ")
+	}
+	switch command {
+	case "edit add":
+		change.AddRefs = ids
+	case "edit remove":
+		change.RemoveRefs = ids
+	default:
+		change.Refs = &ids
+	}
+	return change, text, rest, nil
 }
 
 func setText(change *memory.Change, text string) {
@@ -318,15 +387,8 @@ func oneID(verb string, args []string) (string, error) {
 	if len(args) != 1 {
 		return "", fmt.Errorf("%s takes one id: m1 %s k3f9x2", verb, verb)
 	}
-	// Agents copy ids along with the marks around them.
-	id := strings.ToLower(strings.TrimFunc(args[0], func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }))
-	if !idRE.MatchString(id) {
-		return "", fmt.Errorf("%.40q is not an id, which is 6 letters and digits, such as k3f9x2. Search with: m1 find", args[0])
-	}
-	return id, nil
+	return memory.ParseID(args[0])
 }
-
-var idRE = regexp.MustCompile("^[0-9a-z]{6}$")
 
 // printID ends a command that wrote something. Who does not see the id must
 // not think that nothing was written.
@@ -390,7 +452,7 @@ func printMemory(w io.Writer, m memory.Full) {
 		}
 	}
 	fmt.Fprintf(w, "\n%s\n", m.Text())
-	(&printer{w: w, today: today, started: true}).section("REFERENCES", m.Refs)
+	(&printer{w: w, today: today, started: true}).section("REFERENCES", m.References)
 }
 
 // printer writes sections of facts, each memory at most once.
@@ -458,6 +520,9 @@ func author() string {
 	}
 	return "agent"
 }
+
+// person reports whether someone is at a terminal to use an interface.
+func person() bool { return harness() == "" && isTerminal(os.Stdin) && isTerminal(os.Stdout) }
 
 // harness returns the agent that is running this command, if it says so.
 func harness() string {

@@ -10,7 +10,6 @@ TEXT
               evidence, when it does not hold.
     #tag      Files the memory. #checkout/charge is also in #checkout.
               Use the tags that exist: m1 find "#".
-    [[id]]    Refers to another memory.
 
     Leave out what the code or git history already says, progress on the
     current task, and anything secret, such as passwords and keys.
@@ -24,11 +23,14 @@ OPTIONS
                     applies, at most 5 at the same time
     --from <date>, --until <date>, --rrule <rule>
         The days it applies. See: m1 guide dates
+    --ref <id>
+        Another memory that helps to understand this one; m1 show prints its
+        fact. Repeat it for each one.
 
 EXAMPLE
     Keep the quotes in 'EOF', or the shell will run what is between backticks.
 
-m1 add --importance high <<'EOF'
+m1 add --importance high --ref h7k2mx <<'EOF'
 Charge is idempotent by order key, not by customer key. #checkout/charge
 
 One customer can place two identical orders within a minute.

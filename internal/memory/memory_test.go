@@ -32,11 +32,11 @@ func TestApply(t *testing.T) {
 		want Content
 		err  string
 	}{
-		{"keeps what is not given", Change{Fact: p("new")}, Content{"new", "why", High, old.Validity}, ""},
+		{"keeps what is not given", Change{Fact: p("new")}, Content{"new", "why", High, old.Validity, ""}, ""},
 		{"options only", Change{Importance: &critical, From: p(""), RRule: p("rrule:freq=weekly;byday=fr")},
-			Content{"old", "why", Critical, Validity{RRule: "FREQ=WEEKLY;BYDAY=FR"}}, ""},
-		{"limit counts characters, not bytes", Change{Fact: &full}, Content{full, "why", High, old.Validity}, ""},
-		{"decomposed accents count once", Change{Fact: p(strings.Repeat("e\u0301", MaxFact))}, Content{full, "why", High, old.Validity}, ""},
+			Content{"old", "why", Critical, Validity{RRule: "FREQ=WEEKLY;BYDAY=FR"}, ""}, ""},
+		{"limit counts characters, not bytes", Change{Fact: &full}, Content{full, "why", High, old.Validity, ""}, ""},
+		{"decomposed accents count once", Change{Fact: p(strings.Repeat("e\u0301", MaxFact))}, Content{full, "why", High, old.Validity, ""}, ""},
 		{"long fact", Change{Fact: p(full + "x")}, Content{}, "the fact has 141 characters"},
 		{"long details", Change{Details: p(strings.Repeat("x", 601))}, Content{}, "the details have 601 characters"},
 		{"empty", Change{Fact: p(" ")}, Content{}, "fact is missing"},
@@ -178,8 +178,24 @@ func TestTags(t *testing.T) {
 }
 
 func TestRefs(t *testing.T) {
-	got := Refs("see [[k3f9x2]], [[p7m1qa]] and [[k3f9x2]], not [[nope]] or [[ -f x ]]")
-	if want := []string{"k3f9x2", "p7m1qa"}; !slices.Equal(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	p := func(text string) *string { return &text }
+	for _, tt := range []struct {
+		change Change
+		want   string
+	}{
+		{Change{}, "k3f9x2"},
+		{Change{Refs: p("p7m1qa, K3F9X2 p7m1qa")}, "k3f9x2 p7m1qa"},
+		{Change{AddRefs: "0aaaaa k3f9x2", RemoveRefs: "zzzzzz"}, "0aaaaa k3f9x2"},
+		{Change{RemoveRefs: "k3f9x2"}, ""},
+	} {
+		got, err := tt.change.Apply(Content{Fact: "x", Refs: "k3f9x2"})
+		if err != nil || got.Refs != tt.want {
+			t.Errorf("%+v: %q, %v; want %q", tt.change, got.Refs, err, tt.want)
+		}
+	}
+	for _, text := range []string{"nope", "k3f9x2p7m1qa", "--", "k3f\x1b9x2"} {
+		if _, err := (Change{AddRefs: text}).Apply(Content{Fact: "x"}); err == nil || !strings.Contains(err.Error(), "Nothing was saved") {
+			t.Errorf("%q: %v", text, err)
+		}
 	}
 }

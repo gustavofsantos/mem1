@@ -15,7 +15,8 @@ COMMANDS
                             the latest
     m1 show <id>            one memory, with its details and references
     m1 add [options]        save a memory, read from stdin; prints its id
-    m1 edit <id> [options]  change a memory
+    m1 edit set <id> [options]
+                            change a memory; add and remove are for --ref
     m1 delete <id>          remove a memory
 
 MORE

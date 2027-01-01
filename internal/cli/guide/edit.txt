@@ -1,17 +1,33 @@
 NAME
     m1 edit - change a memory; prints its id
 
-    Text from stdin, if any, replaces all of its text, details included: see
-    it first with m1 show <id>. Options that you do not give keep their value.
-    The text and the options are those of add. See: m1 guide add
+    m1 edit set <id> [options]           replace what you give
+    m1 edit add <id> --ref <id>          add references
+    m1 edit remove <id> --ref <id>       remove references
+
+    What you do not give keeps its value. See the memory first: m1 show <id>.
+
+OPTIONS OF SET
+    --text
+        Read the text from stdin. It replaces all of it, details included.
+    --importance, --from, --until, --rrule, --ref
+        Those of add. See: m1 guide add
+        --ref replaces all the references; --ref none removes them.
 
 EXAMPLES
     Only the options:
 
-m1 edit k3f9x2 --importance normal --until none </dev/null
+m1 edit set k3f9x2 --importance normal --until none
 
     The text:
 
-m1 edit k3f9x2 <<'EOF'
+m1 edit set k3f9x2 --text <<'EOF'
 Charge is idempotent by order key since v2. #checkout/charge
 EOF
+
+    The references:
+
+m1 edit add k3f9x2 --ref h7k2mx --ref q8w3nd
+
+FOR PEOPLE
+    m1 edit <id> opens the whole memory in $EDITOR. It needs a terminal.

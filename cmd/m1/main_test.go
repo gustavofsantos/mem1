@@ -99,14 +99,14 @@ func contains(t *testing.T, out string, want ...string) {
 func TestCommands(t *testing.T) {
 	m := setup(t, "AI_AGENT=claude-code_2-1_agent")
 	id := m.ok("Keep `this` $HOME #docs/retry\n\nsecond", "add")
-	doc := m.ok("See [["+id+"]]", "add", "--importance", "high")
+	doc := m.ok("See [[zzzzzz]]", "add", "--importance", "high", "--ref", id)
 
 	contains(t, m.ok("", "show", id), "id: "+id, "revision: 1", "author: claude-code", "importance: normal", "Keep `this` $HOME", "\n\nsecond")
-	contains(t, m.ok("", "show", "[["+doc+"]]"), "REFERENCES\n"+id+" · Keep")
+	contains(t, m.ok("", "show", "("+doc+")"), "REFERENCES\n"+id+" · Keep")
 	contains(t, m.ok("", "find", "#"), "#docs 1", "#docs/retry 1")
 	contains(t, m.ok("", "find", "second"), "RESULTS\n"+id+" · Keep", "[more]")
-	m.ok("Changed", "edit", id)
-	contains(t, m.ok("", "find"), "LATEST\n"+id+" · Changed", doc+" · high · See")
+	m.ok("Changed", "edit", "set", id, "--text")
+	contains(t, m.ok("", "find"), "LATEST\n"+id+" · Changed", doc+" · high · See [[zzzzzz]]")
 
 	m.ok("", "delete", id)
 	contains(t, m.ok("", "show", doc), id+" · deleted · Changed")
@@ -131,9 +131,9 @@ func TestOptions(t *testing.T) {
 	}
 
 	// An edit keeps what it does not mention.
-	m.ok("Freeze: no changes", "edit", id)
+	m.ok("Freeze: no changes", "edit", "set", "--text", id)
 	contains(t, m.ok("", "show", id), "importance: critical", "until: 9000-01-15", "Freeze: no changes")
-	m.ok("", "edit", "--importance", "normal", id, "--until", "none", "--rrule", "FREQ=WEEKLY;BYDAY=FR")
+	m.ok("not read", "edit", "set", "--importance", "normal", id, "--until", "none", "--rrule", "FREQ=WEEKLY;BYDAY=FR")
 	out = m.ok("", "show", id)
 	contains(t, out, "revision: 3", "importance: normal", "from: 2020-01-01", "rrule: FREQ=WEEKLY;BYDAY=FR", "Freeze: no changes")
 	if strings.Contains(out, "until:") {
@@ -144,13 +144,47 @@ func TestOptions(t *testing.T) {
 	m.fails("not \"soon\"", "x", "add", "--from", "soon")
 	m.fails("FREQ=MONTHLY;BYMONTHDAY=12", "x", "add", "--rrule", "monthly")
 	m.fails("m1 guide add", "x", "add", "--priority", "1")
-	m.fails("<<'EOF'", "", "edit", id)
+	m.fails("stdin is empty", "", "edit", "set", id, "--text")
+}
+
+func TestReferences(t *testing.T) {
+	m := setup(t)
+	a, b := m.ok("fact a", "add"), m.ok("fact b", "add")
+	id := m.ok("x", "add", "--ref", a, "--ref="+b)
+	refs := func(want ...string) {
+		t.Helper()
+		out := m.ok("", "show", id)
+		_, section, _ := strings.Cut(out, "REFERENCES")
+		if strings.Count(section, "fact") != len(want) {
+			t.Errorf("want %v:\n%s", want, out)
+		}
+		contains(t, section, want...)
+	}
+	refs(a+" · fact a", b+" · fact b")
+	m.ok("", "edit", "remove", id, "--ref", a)
+	refs(b)
+	m.ok("", "edit", "add", "--ref", a, id)
+	refs(a, b)
+	m.ok("", "edit", "set", id, "--ref", a)
+	refs(a)
+	m.ok("", "edit", "set", id, "--ref", "none")
+	refs()
+	m.fails(`no memory has the id "zzzzzz"`, "", "edit", "add", id, "--ref", "zzzzzz")
+	m.fails("cannot refer to itself", "", "edit", "set", id, "--ref", id)
+	m.fails(`"none" is not an id`, "", "edit", "remove", id, "--ref", "none")
+	m.fails(`"none" is not an id`, "", "edit", "set", id, "--ref", "none", "--ref", a)
+	m.fails("m1 edit add "+id+" --ref", "", "edit", "add", id)
+	m.fails("The only option of edit add is --ref", "", "edit", "add", id, "--text")
+	m.fails("no memory has the id", "", "edit", "add", "zzzzzz", "--ref", a)
 }
 
 func TestErrorsTeach(t *testing.T) {
 	m := setup(t)
 	m.fails("m1 add <<'EOF'", "", "add", "some text")
-	m.fails("m1 edit k3f9x2 <<'EOF'", "", "edit", "k3f9x2", "some text")
+	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "", "edit", "k3f9x2", "some text")
+	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "text", "edit", "k3f9x2")
+	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "", "edit", "set", "k3f9x2", "--text", "some text")
+	m.fails("come after set, add or remove", "", "edit", "k3f9x2", "--importance", "high")
 	m.fails("stdin is empty", "", "add")
 	m.fails("fact is missing", "\u200b", "add")
 	m.fails("the byte 0xFF in the fact, after \"caf\", is not valid UTF-8", "caf\xff", "add")
@@ -158,12 +192,12 @@ func TestErrorsTeach(t *testing.T) {
 	m.fails("more than 256 KiB", strings.Repeat("x", 300<<10), "add")
 	m.fails("flag needs an argument: -from", "x", "add", "--from")
 	m.fails("for flag -from: that is an option, not a value", "x", "add", "--from", "--until", "2027-01-15")
-	m.fails("not defined: -priority", "x", "edit", "k3f9x2", "--priority=1")
+	m.fails("not defined: -priority", "x", "edit", "set", "k3f9x2", "--priority=1")
 	m.fails("x. Nothing was saved", "", "add", "-"+strings.Repeat("x", 500))
 	m.fails("BYEASTER goes from -80 to 257", "x", "add", "--rrule", "FREQ=YEARLY;BYEASTER=300")
-	m.fails("edit takes one id", "x", "edit", "-", "-")
-	m.fails("edit takes one id", "x", "edit", "--importance", "high")
-	m.fails("nothing to change", "", "edit", "k3f9x2")
+	m.fails("edit takes one id", "", "edit")
+	m.fails("edit set takes one id", "x", "edit", "set", "--importance", "high")
+	m.fails("nothing to change", "", "edit", "set", "k3f9x2")
 	for _, id := range []string{"", ".", "..", "/", "--id", "a/b", "k3f9x2]]x"} {
 		m.fails("is not an id", "", "show", id)
 		m.fails("is not an id", "", "delete", id)
@@ -176,9 +210,11 @@ func TestErrorsTeach(t *testing.T) {
 	id := m.ok("short lived", "add")
 	contains(t, m.ok("", "show", " "+id+"."), "short lived")
 	m.ok("", "delete", id)
-	for _, verb := range []string{"show", "edit", "delete"} {
-		m.fails("the memory "+id+" was deleted", "x", verb, id)
+	for _, verb := range []string{"show", "delete"} {
+		m.fails("the memory "+id+" was deleted", "", verb, id)
 	}
+	m.fails("the memory "+id+" was deleted", "", "edit", "set", id, "--from", "none")
+	m.fails("the memory "+id+" was deleted", "x", "add", "--ref", id)
 	m.fails("the fact has 141 characters", strings.Repeat("x", 141), "add")
 	m.fails("m1 find", "", "show", "zzzzzz")
 	m.fails("m1 guide", "", "list")
@@ -202,7 +238,7 @@ func TestGuideForAgents(t *testing.T) {
 			t.Errorf("m1 %s --help is not its page of the guide", name)
 		}
 	}
-	contains(t, pages.ok("", "guide", "add"), "m1 add --importance high <<'EOF'")
+	contains(t, pages.ok("", "guide", "add"), "m1 add --importance high --ref h7k2mx <<'EOF'")
 	contains(t, pages.ok("", "guide", "dates"), "--rrule")
 	contains(t, pages.ok("", "--version"), "m1 ")
 	if _, err := os.Stat(filepath.Join(pages.dir, "mem1.sock")); err == nil {

@@ -290,7 +290,7 @@ func (v *memoryView) load() tea.Cmd {
 			}
 			v.memory = m
 			items := []row{{id: m.ID, level: level(m.Memory), left: byline(m.Memory), right: m.ID, title: m.Fact, body: m.Details}}
-			for _, ref := range m.Refs {
+			for _, ref := range m.References {
 				fact := ref.Fact
 				if ref.Deleted {
 					fact += " (deleted)"
@@ -408,6 +408,9 @@ func (v *problemView) render(width, height int, th theme) string {
 		m := *v.current
 		saved := row{level: level(m), left: byline(m), right: "changed while you were editing", title: m.Fact, body: m.Details}
 		out = append(out, saved.render(width, th, false, nil)...)
+		if m.Refs != "" {
+			write(th.dim.Render("Refs: " + m.Refs))
+		}
 		write("")
 		write(th.dim.Render(strings.Join(append([]string{"yours"}, v.draft.set()...), "  ")))
 	}

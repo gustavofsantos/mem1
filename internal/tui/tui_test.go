@@ -129,12 +129,12 @@ func TestDraft(t *testing.T) {
 
 func TestDraftFields(t *testing.T) {
 	c := memory.Content{Fact: "fact #tag", Details: "why\n\nNote: this stays", Importance: memory.High,
-		Validity: memory.Validity{From: "2027-01-04", RRule: "FREQ=WEEKLY;BYDAY=FR"}}
+		Validity: memory.Validity{From: "2027-01-04", RRule: "FREQ=WEEKLY;BYDAY=FR"}, Refs: "k3f9x2 p7m1qa"}
 	d := draft{path: filepath.Join(t.TempDir(), "draft")}
 	for text, want := range map[string]memory.Content{
 		template(c):   c,
 		"only a fact": {Fact: "only a fact"},
-		"\nfact\n\n\nimportance: critical\nFrom:\nUntil: 2027-02-01\nRRule:\n\n": {Fact: "fact", Importance: memory.Critical,
+		"\nfact\n\n\nimportance: critical\nFrom:\nUntil: 2027-02-01\nRRule:\nrefs: p7m1qa, k3f9x2\n\n": {Fact: "fact", Importance: memory.Critical, Refs: "k3f9x2 p7m1qa",
 			Validity: memory.Validity{Until: "2027-02-01"}},
 	} {
 		if err := os.WriteFile(d.path, []byte(text), 0o600); err != nil {

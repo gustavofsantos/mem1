@@ -75,6 +75,9 @@ type Content struct {
 	Details    string     `json:"details,omitempty"`
 	Importance Importance `json:"importance"`
 	Validity
+	// Refs are the ids of other memories, a set: sorted, each one once, with a
+	// space between them.
+	Refs string `json:"refs,omitempty"`
 }
 
 // Change is what an author sets. Nil fields keep their value.
@@ -85,6 +88,10 @@ type Change struct {
 	From       *string     `json:"from,omitempty"`
 	Until      *string     `json:"until,omitempty"`
 	RRule      *string     `json:"rrule,omitempty"`
+	// Refs replaces the set of ids. AddRefs and RemoveRefs change it.
+	Refs       *string `json:"refs,omitempty"`
+	AddRefs    string  `json:"add_refs,omitempty"`
+	RemoveRefs string  `json:"remove_refs,omitempty"`
 }
 
 // Memory is a memory as its latest revision left it.
@@ -97,10 +104,10 @@ type Memory struct {
 	Deleted   bool      `json:"deleted,omitempty"`
 }
 
-// Full is a memory and the memories it refers to, in order.
+// Full is a memory and the memories that its Refs name.
 type Full struct {
 	Memory
-	Refs []Memory `json:"refs,omitempty"`
+	References []Memory `json:"references,omitempty"`
 }
 
 // Notices are the memories that should be seen without being searched for.
@@ -129,7 +136,7 @@ var (
 	urlRE = regexp.MustCompile(`https?://\S+`)
 	// The character before # rules out URL fragments and inline code.
 	tagRE = regexp.MustCompile("(^|[^\\p{L}\\p{N}_/&#`])#(\\p{L}[\\p{L}\\p{M}\\p{N}_-]*(?:/[\\p{L}\\p{M}\\p{N}_-]+)*)")
-	refRE = regexp.MustCompile(`\[\[([0-9a-z]{6})\]\]`)
+	idRE  = regexp.MustCompile("^[0-9a-z]{6}$")
 )
 
 // Apply returns c with the change made, or the rule that it breaks.
@@ -164,8 +171,50 @@ func (ch Change) Apply(c Content) (Content, error) {
 		return c, Errorf("%s\nNothing was saved.", strings.Join(long, "\n"))
 	}
 	var err error
+	if c.Refs, err = ch.refs(c.Refs); err != nil {
+		return c, Errorf("%v\nNothing was saved.", err)
+	}
 	c.Validity, err = c.Validity.check()
 	return c, err
+}
+
+// refs returns the set of ids in old with the change made.
+func (ch Change) refs(old string) (string, error) {
+	if ch.Refs != nil {
+		old = *ch.Refs
+	}
+	set, err := parseIDs(old + " " + ch.AddRefs)
+	if err != nil {
+		return "", err
+	}
+	removed, err := parseIDs(ch.RemoveRefs)
+	if err != nil {
+		return "", err
+	}
+	set = slices.DeleteFunc(set, func(id string) bool { return slices.Contains(removed, id) })
+	slices.Sort(set)
+	return strings.Join(slices.Compact(set), " "), nil
+}
+
+func parseIDs(text string) ([]string, error) {
+	var ids []string
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+		id, err := ParseID(word)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
+}
+
+// ParseID reads one id. Agents copy ids along with the marks around them.
+func ParseID(text string) (string, error) {
+	id := strings.ToLower(strings.TrimFunc(text, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) }))
+	if !idRE.MatchString(id) {
+		return "", Errorf("%.40q is not an id, which is 6 letters and digits, such as k3f9x2. Search with: m1 find", text)
+	}
+	return id, nil
 }
 
 // CheckText refuses text that cannot be stored or shown as it was written. The
@@ -174,7 +223,8 @@ func (ch Change) CheckText() error {
 	for _, f := range []struct {
 		name string
 		text *string
-	}{{"the fact", ch.Fact}, {"the details", ch.Details}, {"from", ch.From}, {"until", ch.Until}, {"rrule", ch.RRule}} {
+	}{{"the fact", ch.Fact}, {"the details", ch.Details}, {"from", ch.From}, {"until", ch.Until}, {"rrule", ch.RRule},
+		{"the references", ch.Refs}, {"the references", &ch.AddRefs}, {"the references", &ch.RemoveRefs}} {
 		if f.text == nil {
 			continue
 		}
@@ -300,22 +350,6 @@ func TagSpans(text string) [][2]int {
 	}
 	return spans
 }
-
-// Refs returns the distinct ids in the [[id]] of text, in order of appearance.
-func Refs(text string) []string {
-	var ids []string
-	seen := map[string]bool{}
-	for _, m := range refRE.FindAllStringSubmatch(text, -1) {
-		if !seen[m[1]] {
-			seen[m[1]] = true
-			ids = append(ids, m[1])
-		}
-	}
-	return ids
-}
-
-// RefSpans returns the byte ranges of each [[id]] in text.
-func RefSpans(text string) [][]int { return refRE.FindAllStringIndex(text, -1) }
 
 // fold makes #Decisão and #decisao the same tag.
 func fold(tag string) string {

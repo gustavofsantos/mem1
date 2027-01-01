@@ -7,4 +7,4 @@ OUTPUT
     One field per line, then the fact and the details.
 
     applies     what its dates mean today
-    REFERENCES  the current fact of each [[id]] in the text
+    REFERENCES  the current fact of each memory it refers to

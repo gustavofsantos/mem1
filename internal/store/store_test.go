@@ -24,7 +24,7 @@ func open(t *testing.T) *Store {
 	return s
 }
 
-// say makes a change from text and then importance=, from=, until=, rrule=.
+// say makes a change from text and then importance=, from=, until=, rrule=, refs=.
 func say(t *testing.T, text string, options ...string) memory.Change {
 	t.Helper()
 	fact, details := memory.Split(text)
@@ -44,6 +44,8 @@ func say(t *testing.T, text string, options ...string) memory.Change {
 			ch.Until = &value
 		case "rrule":
 			ch.RRule = &value
+		case "refs":
+			ch.Refs = &value
 		}
 	}
 	return ch
@@ -135,15 +137,15 @@ func TestEditAddsARevision(t *testing.T) {
 func TestReferences(t *testing.T) {
 	s := open(t)
 	a := add(t, s, "a")
-	b := add(t, s, "b, see [["+a+"]]")
+	b := add(t, s, "b", "refs="+a)
 	if _, err := s.Edit(a, memory.Me, say(t, "a, revised"), 0); err != nil {
 		t.Fatal(err)
 	}
 	full, err := s.Get(b)
-	if err != nil || len(full.Refs) != 1 || full.Refs[0].Fact != "a, revised" {
+	if err != nil || len(full.References) != 1 || full.References[0].Fact != "a, revised" {
 		t.Errorf("%+v, %v", full, err)
 	}
-	if _, err := s.Add(memory.Me, say(t, "c\n\n[[zzzzzz]]")); err == nil {
+	if _, err := s.Add(memory.Me, say(t, "c", "refs="+a+" zzzzzz")); err == nil {
 		t.Error("accepted a reference to nothing")
 	}
 	equal(t, find(t, s, ""), []string{a, b}) // and left nothing behind; a was revised last
@@ -151,11 +153,45 @@ func TestReferences(t *testing.T) {
 	if err := s.Delete(a); err != nil {
 		t.Fatal(err)
 	}
-	if full, err := s.Get(b); err != nil || !full.Refs[0].Deleted {
+	if full, err := s.Get(b); err != nil || !full.References[0].Deleted {
 		t.Errorf("%+v, %v", full, err)
 	}
-	if _, err := s.Edit(b, memory.Me, say(t, "b still refers to [["+a+"]]"), 0); err != nil {
+	if _, err := s.Edit(b, memory.Me, say(t, "b still refers to it", "refs="+a), 0); err != nil {
 		t.Error(err)
+	}
+	if _, err := s.Add(memory.Me, say(t, "d", "refs="+a)); err == nil || !strings.Contains(err.Error(), "was deleted") {
+		t.Errorf("a new reference to a deleted memory: %v", err)
+	}
+}
+
+func TestReferencesAreASet(t *testing.T) {
+	s := open(t)
+	a, b, id := add(t, s, "a"), add(t, s, "b"), add(t, s, "c")
+	both := []string{a, b}
+	slices.Sort(both)
+	p := func(text string) *string { return &text }
+	for _, step := range []struct {
+		change   memory.Change
+		want     string
+		revision int
+	}{
+		{memory.Change{AddRefs: b}, b, 2},
+		{memory.Change{AddRefs: b}, b, 2},
+		{memory.Change{AddRefs: a + " " + b + " " + a}, strings.Join(both, " "), 3},
+		{memory.Change{Refs: p(b + ", " + a)}, strings.Join(both, " "), 3},
+		{memory.Change{Fact: p("c, revised")}, strings.Join(both, " "), 4},
+		{memory.Change{RemoveRefs: b}, a, 5},
+		{memory.Change{RemoveRefs: b}, a, 5},
+		{memory.Change{Refs: p(b)}, b, 6},
+		{memory.Change{Refs: p("")}, "", 7},
+	} {
+		m, err := s.Edit(id, memory.Me, step.change, 0)
+		if err != nil || m.Refs != step.want || m.Revision != step.revision {
+			t.Errorf("%+v: refs %q, revision %d, %v; want %q, %d", step.change, m.Refs, m.Revision, err, step.want, step.revision)
+		}
+	}
+	if _, err := s.Edit(id, memory.Me, memory.Change{AddRefs: id}, 0); err == nil || !strings.Contains(err.Error(), "itself") {
+		t.Errorf("refers to itself: %v", err)
 	}
 }
 
@@ -348,7 +384,7 @@ func TestUnreadableRuleHidesNoOtherMemory(t *testing.T) {
 			equal(t, find(t, s, "bad"), []string{bad})
 
 			another := say(t, "another", "importance=critical")
-			if _, err := s.Add(memory.Me, another); err == nil || !strings.Contains(err.Error(), "m1 edit "+bad+" --rrule") {
+			if _, err := s.Add(memory.Me, another); err == nil || !strings.Contains(err.Error(), "m1 edit set "+bad+" --rrule") {
 				t.Errorf("who counts the critical ones must learn which one to correct: %v", err)
 			}
 			if _, err := s.Edit(bad, memory.Me, say(t, "corrected", "rrule=FREQ=DAILY"), 0); err != nil {
@@ -457,8 +493,8 @@ func TestDatabaseRefusesToLoseRevisions(t *testing.T) {
 		"DELETE FROM revisions WHERE revision = 1",
 		"DELETE FROM revisions",
 		"UPDATE revisions SET fact = 'x'",
-		"INSERT OR REPLACE INTO revisions SELECT seq, revision, 'x', details, importance, valid_from, valid_until, rrule, author, created_at FROM revisions",
-		"INSERT INTO revisions SELECT seq, 4, 'x', details, importance, valid_from, valid_until, rrule, author, created_at FROM revisions WHERE revision = 1",
+		"INSERT OR REPLACE INTO revisions SELECT seq, revision, 'x', details, importance, valid_from, valid_until, rrule, author, created_at, refs FROM revisions",
+		"INSERT INTO revisions SELECT seq, 4, 'x', details, importance, valid_from, valid_until, rrule, author, created_at, refs FROM revisions WHERE revision = 1",
 		"UPDATE memories SET revision = 3",
 		"UPDATE memories SET revision = 0",
 		"INSERT INTO memories (id, revision) VALUES ('zzzzzz', 1)",
@@ -538,7 +574,7 @@ func TestMigrateFromVersion2(t *testing.T) {
 		t.Error("the revisions are not protected")
 	}
 	s.Close()
-	if version, revisions := versionOf(t, path); version != 3 || revisions != 4 {
+	if version, revisions := versionOf(t, path); version != schemaVersion || revisions != 4 {
 		t.Errorf("version %d with %d revisions", version, revisions)
 	}
 
@@ -562,6 +598,26 @@ func TestMigrateFromVersion2(t *testing.T) {
 	s.Close()
 	if _, err := os.Stat(backup); !os.IsNotExist(err) {
 		t.Errorf("a backup without a migration: %v", err)
+	}
+}
+
+func TestMigrateFromVersion3(t *testing.T) {
+	path := version2(t)
+	raw(t, path, schema3+"; PRAGMA user_version = 3")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := add(t, s, "other")
+	if m, err := s.Edit("aaaaaa", memory.Me, memory.Change{AddRefs: other}, 0); err != nil || m.Fact != "kept #tag" || m.Refs != other {
+		t.Errorf("%+v, %v", m, err)
+	}
+	s.Close()
+	if version, revisions := versionOf(t, path); version != schemaVersion || revisions != 5 {
+		t.Errorf("version %d with %d revisions", version, revisions)
+	}
+	if version, revisions := versionOf(t, filepath.Join(filepath.Dir(path), "mem1-version3.db")); version != 3 || revisions != 3 {
+		t.Errorf("the backup is version %d with %d revisions", version, revisions)
 	}
 }
 
