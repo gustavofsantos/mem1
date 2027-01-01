@@ -1,8 +1,5 @@
-node_modules/
-dist/
+/mem1
+/dist/
 *.db
-*.db-shm
 *.db-wal
-.wrangler/
-.env
-.env.local
+*.db-shm
