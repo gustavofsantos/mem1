@@ -18,6 +18,12 @@ type Write struct {
 	Revision int `json:"revision,omitempty"`
 }
 
+// Use is the body of POST /uses.
+type Use struct {
+	Use memory.Use `json:"use"`
+	IDs []string   `json:"ids"`
+}
+
 // Error is the body of every response that is not 2xx.
 type Error struct {
 	Message string         `json:"error"`

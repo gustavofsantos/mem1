@@ -102,14 +102,17 @@ type Memory struct {
 	Author    string    `json:"author"`   // of this revision
 	RevisedAt time.Time `json:"revised_at"`
 	Deleted   bool      `json:"deleted,omitempty"`
+	// Disputed is the latest verdict, Outdated or Wrong, that still counts.
+	Disputed Verdict `json:"disputed,omitempty"`
 }
 
-// Full is a memory, the memories that its Refs name and the ones in use whose
-// Refs name it.
+// Full is a memory, the memories that its Refs name, the ones in use whose Refs
+// name it, and why it is disputed.
 type Full struct {
 	Memory
-	References []Memory `json:"references,omitempty"`
-	ReferredBy []Memory `json:"referred_by,omitempty"`
+	References []Memory   `json:"references,omitempty"`
+	ReferredBy []Memory   `json:"referred_by,omitempty"`
+	Disputes   []Feedback `json:"disputes,omitempty"` // the latest first
 }
 
 // Notices are the memories that should be seen without being searched for.

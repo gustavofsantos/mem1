@@ -230,6 +230,9 @@ func (r *row) render(width int, th theme, selected bool) string {
 	case level(r.memory) == memory.High:
 		mark = pad(1) + style(th.high).Render("!")
 	}
+	if r.memory.Disputed != "" && !r.gone() {
+		rightFont = th.bad
+	}
 	if mark == "  " {
 		mark = pad(2)
 	}
@@ -375,6 +378,9 @@ func memoryRow(m memory.Memory) row {
 	right := m.Label(memory.Today())
 	if right == "" {
 		right = when(m.RevisedAt, time.Now())
+	}
+	if m.Disputed != "" {
+		right = "disputed · " + right
 	}
 	return row{id: m.ID, memory: m, text: clean(plainFact(m.Fact)), right: right}
 }

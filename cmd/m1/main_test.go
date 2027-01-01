@@ -114,6 +114,64 @@ func TestCommands(t *testing.T) {
 	contains(t, m.ok("", "find"), "Nothing here yet")
 }
 
+func TestStats(t *testing.T) {
+	m := setup(t, "AI_AGENT=claude-code_2-1_agent")
+	a, b := m.ok("Retry has a cap #retry", "add"), m.ok("Freeze today", "add", "--importance", "critical")
+	m.ok("", "find", "retry")
+	m.ok("", "find", "#retry")
+	m.ok("", "find", "freeze") // critical, but it was searched for
+	m.ok("", "find", "private")
+	m.ok("", "find")
+	m.ok("", "find", "#")
+	m.ok("", "show", a)
+	if out := m.ok("", "feedback", "("+a+")", "helped"); out != a {
+		t.Errorf("feedback printed %q", out)
+	}
+	m.ok("", "feedback", b, "unhelpful")
+	contains(t, m.ok("", "stats"), "searches by agents: 4\n  found nothing: 1 (25%)\nmemories: 2\n  found: 2 (100%)\n  read: 1 (50%)\n  helped: 1 (50%)\n  unhelpful: 1 (50%)",
+		"HELPED MOST\n"+a+" · helped 1 · unhelpful 0 · read 1 · found 2 · Retry has a cap", "UNHELPFUL\n"+b, "no agent uses are listed here")
+
+	m.ok("", "delete", b)
+	m.fails("the memory "+b+" was deleted", "", "feedback", b, "helped")
+	m.fails(`no memory has the id "zzzzzz"`, "", "feedback", "zzzzzz", "helped")
+	m.fails("is not an id", "", "feedback", "it", "helped")
+	m.fails("stats takes nothing else", "", "stats", a)
+	contains(t, m.ok("", "stats"), "memories: 1\n", "helped 1 ·")
+
+	shutdown(m.dir)
+	db, err := os.ReadFile(filepath.Join(m.dir, "mem1.db"))
+	if err != nil || bytes.Contains(db, []byte("private")) {
+		t.Errorf("the database has the text of a search, or cannot be read: %v", err)
+	}
+}
+
+func TestFeedback(t *testing.T) {
+	m := setup(t, "AI_AGENT=claude-code_2-1_agent")
+	id := m.ok("Deploys are on Monday", "add")
+	m.ok("", "feedback", id, "wrong", "--reason", "private: the  calendar\nsays Tuesday")
+	m.ok("", "feedback", "--reason=it moved", id, "outdated")
+	contains(t, m.ok("", "find", "deploys"), id+" · disputed: outdated · Deploys")
+	contains(t, m.ok("", "show", id), "by claude-code: it moved\ndisputed: wrong, ", "by claude-code: private: the calendar says Tuesday\n\nDeploys")
+	contains(t, m.ok("", "stats"), "DISPUTED\n"+id+" · disputed: outdated")
+	m.ok("Deploys are on Tuesday", "edit", "set", id, "--revision", "1", "--text")
+	if out := m.ok("", "find", "deploys"); strings.Contains(out, "disputed") {
+		t.Errorf("still disputed after it was corrected:\n%s", out)
+	}
+
+	m.fails("m1 feedback k3f9x2 helped", "", "feedback", id)
+	m.fails("m1 feedback k3f9x2 helped", "", "feedback", id, "wrong", "because")
+	m.fails("helped, unhelpful, outdated or wrong, not \"bad\"", "", "feedback", id, "bad")
+	m.fails("wrong needs what you observed: --reason", "", "feedback", id, "wrong", "--reason", " ")
+	m.fails("only for outdated and wrong", "", "feedback", id, "helped", "--reason", "x")
+	m.fails("the limit is 280", "", "feedback", id, "wrong", "--reason", strings.Repeat("x", 281))
+	m.fails("control character U+001B", "", "feedback", id, "wrong", "--reason", "\x1b[31m")
+	m.fails("not valid UTF-8", "", "feedback", id, "wrong", "--reason", "\xff")
+	m.fails("The only option of feedback is --reason", "", "feedback", id, "wrong", "--text")
+	if log, err := os.ReadFile(filepath.Join(m.dir, "daemon.log")); err != nil || strings.Contains(string(log), "private") {
+		t.Errorf("the log has the reason: %v\n%s", err, log)
+	}
+}
+
 func TestOptions(t *testing.T) {
 	m := setup(t)
 	id := m.ok("Code freeze: no deploys", "add", "--importance=critical", "--from", "2020-01-01", "--until", "9000-01-15")
@@ -234,7 +292,7 @@ func TestGuideForAgents(t *testing.T) {
 
 	// Each command has a page, reached in two ways, that needs no daemon.
 	pages := setup(t)
-	for _, name := range []string{"find", "show", "add", "edit", "delete"} {
+	for _, name := range []string{"find", "show", "add", "edit", "delete", "feedback", "stats"} {
 		page := pages.ok("", "guide", name)
 		contains(t, page, "m1 "+name+" - ")
 		if pages.ok("", name, "--help") != page {

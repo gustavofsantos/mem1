@@ -16,7 +16,7 @@ the file already has `hooks` or `permissions`, add these entries to them.
           {
             "type": "command",
             "if": "Bash(git commit *)",
-            "command": "if grep -q 'git commit'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"A commit often ends a step of the work. What would have saved time in this step, had it been known before? A surprise, a dead end or the reason for a decision is worth a memory in m1, if the code and the git history do not tell it: m1 guide add says how. Often there is nothing to save, and that is fine.\"}}'; fi"
+            "command": "if grep -q 'git commit'; then echo '{\"hookSpecificOutput\":{\"hookEventName\":\"PostToolUse\",\"additionalContext\":\"A commit often ends a step of the work. What would have saved time in this step, had it been known before? A surprise, a dead end or the reason for a decision is worth a memory in m1, if the code and the git history do not tell it: m1 guide add says how. Often there is nothing to save, and that is fine. If you used memories from m1 in this step, m1 feedback records which ones helped, and which are outdated or wrong.\"}}'; fi"
           }
         ]
       }
@@ -34,7 +34,8 @@ Start a new session, and type `/hooks` to see that both hooks are there.
   after `/clear` or when the conversation is compacted.
 - **`PostToolUse`** reminds Claude, after each `git commit` that works, to save
   what it learned. By then the guide may be far back in the conversation, and
-  what Claude discovered is still fresh.
+  what Claude discovered is still fresh. It also reminds Claude to give
+  feedback on the memories it used, which `m1 stats` sums up.
 - **`permissions`** lets Claude use the memory without asking you each time.
 
 The reminder does not cover `git -C <dir> commit`, or work that ends without a

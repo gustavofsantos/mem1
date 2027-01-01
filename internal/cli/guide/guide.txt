@@ -8,6 +8,7 @@ WHEN TO USE IT
     Starting a task: find its subject, then show what looks relevant.
     After a decision, a surprise or a correction from the user: save it.
     When a memory is wrong or outdated: edit it. Do not add a second version.
+    After using a memory: say whether it helped, or is wrong, with m1 feedback.
     Always: follow what is under CRITICAL, whatever you searched for.
 
 COMMANDS
@@ -18,9 +19,12 @@ COMMANDS
     m1 edit set <id> [options]
                             change a memory; add and remove are for --ref
     m1 delete <id>          remove a memory
+    m1 feedback <id> <helped|unhelpful|outdated|wrong>
+                            what you think of a memory after using it
 
 MORE
     This page is enough to search. Read the others when you need them:
     m1 guide add            before you save: what to write, and the options
     m1 guide dates          for what is true only on some days, or repeats
+    m1 guide feedback       before you say that a memory is outdated or wrong
     m1 guide <command>      how any other command works

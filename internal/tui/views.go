@@ -473,6 +473,17 @@ func (v *memoryView) block(width int, th theme, selected bool) []string {
 	meta := func(name, value string, font lipgloss.Style) {
 		out = append(out, field{label: name, value: value}.render(width, th, font))
 	}
+	for _, d := range m.Disputes {
+		said := fmt.Sprintf("%s, says %s, %s: %s", d.Verdict, d.Author, when(d.At, time.Now()), clean(d.Reason))
+		if d.Author == memory.Me {
+			said = fmt.Sprintf("%s, you said, %s: %s", d.Verdict, when(d.At, time.Now()), clean(d.Reason))
+		}
+		name := "Disputed:"
+		for _, line := range wrap(said, width-margin-valueColumn) {
+			meta(name, line, th.bad)
+			name = ""
+		}
+	}
 	switch m.Importance {
 	case memory.Critical:
 		meta("Importance:", "critical", th.critical)

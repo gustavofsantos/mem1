@@ -1,0 +1,18 @@
+NAME
+    m1 stats - how much agents use the memories, in the last 30 days
+
+OUTPUT
+    searches    Searches by agents with words or a #tag.
+    memories    Those that exist today, and how many of them, at least once:
+                  found   came up in a search that they match
+                  read    were opened with m1 show
+                  helped, unhelpful
+                          were said to be so with m1 feedback
+    HELPED MOST, UNHELPFUL
+                How many times each one was said to be so, read and found.
+    DISPUTED    Said to be outdated or wrong, and not corrected since.
+    NEVER USED  Older than the 30 days and not used in them, oldest first.
+                Critical ones are left out: every search prints them.
+
+    Feedback is what agents remembered to say, so it can be too low. Nothing
+    here counts the memories that a search should have found and did not.

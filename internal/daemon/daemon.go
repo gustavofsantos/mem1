@@ -184,15 +184,24 @@ func (d *daemon) handler() http.Handler {
 	read("GET /memories/{id}", func(r *http.Request) (any, error) { return d.store.Get(r.PathValue("id")) })
 	read("GET /notices", func(*http.Request) (any, error) { return d.store.Notices() })
 	read("GET /tags", func(*http.Request) (any, error) { return d.store.Tags() })
+	read("GET /stats", func(*http.Request) (any, error) { return d.store.Stats() })
+	// Not a write: no memory changes, so who watches has nothing to read again.
+	read("POST /uses", func(r *http.Request) (any, error) {
+		in, err := decode[api.Use](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.store.Use(in.Use, in.IDs)
+	})
 	write("POST /memories", func(r *http.Request) (any, error) {
-		in, err := decode(r)
+		in, err := decode[api.Write](r)
 		if err != nil {
 			return nil, err
 		}
 		return d.store.Add(in.Author, in.Change)
 	})
 	write("PUT /memories/{id}", func(r *http.Request) (any, error) {
-		in, err := decode(r)
+		in, err := decode[api.Write](r)
 		if err != nil {
 			return nil, err
 		}
@@ -200,6 +209,13 @@ func (d *daemon) handler() http.Handler {
 			return nil, err
 		}
 		return d.store.Edit(r.PathValue("id"), in.Author, in.Change, in.Revision)
+	})
+	write("POST /memories/{id}/feedback", func(r *http.Request) (any, error) {
+		in, err := decode[memory.Feedback](r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, d.store.Feedback(r.PathValue("id"), in)
 	})
 	write("DELETE /memories/{id}", func(r *http.Request) (any, error) {
 		if err := d.free(r.PathValue("id"), r.URL.Query().Get("author")); err != nil {
@@ -295,8 +311,8 @@ func (d *daemon) changed() {
 	}
 }
 
-func decode(r *http.Request) (api.Write, error) {
-	var in api.Write
+func decode[T any](r *http.Request) (T, error) {
+	var in T
 	body := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
 	body.DisallowUnknownFields()
 	if err := body.Decode(&in); err != nil {

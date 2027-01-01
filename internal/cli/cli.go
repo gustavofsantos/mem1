@@ -198,6 +198,7 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return explain(err, id)
 		}
+		count(c, memory.Read, id)
 		printMemory(stdout, m)
 		return nil
 	},
@@ -230,6 +231,7 @@ var commands = map[string]func(dir string, args []string) error{
 			return err
 		}
 		any := len(found) > 0
+		matched := slices.Clone(found)
 		title := "RESULTS"
 		if query == "" {
 			title = "LATEST"
@@ -237,6 +239,15 @@ var commands = map[string]func(dir string, args []string) error{
 		}
 		found = slices.DeleteFunc(found, out.printed)
 		out.section(title, found[:min(len(found), maxResults)])
+		if query != "" { // the latest ones were not searched for
+			var ids []string
+			for _, m := range matched {
+				if out.printed(m) {
+					ids = append(ids, m.ID)
+				}
+			}
+			count(c, memory.Found, ids...)
+		}
 		switch {
 		case !any && query == "":
 			out.note("Nothing here yet. Save the first memory with: m1 add")
@@ -251,6 +262,59 @@ var commands = map[string]func(dir string, args []string) error{
 		}
 		return nil
 	},
+	"feedback": func(dir string, args []string) error {
+		var reason string
+		flags := flag.NewFlagSet("feedback", flag.ContinueOnError)
+		flags.SetOutput(io.Discard) // Run prints the error
+		flags.StringVar(&reason, "reason", "", "")
+		rest, err := parse(flags, args)
+		if err != nil {
+			return fmt.Errorf("%.120v. Nothing was saved.\nThe only option of feedback is --reason. See: m1 guide feedback", err)
+		}
+		if len(rest) != 2 {
+			return errors.New("feedback takes one id and what you say about it: m1 feedback k3f9x2 helped\nIt is helped, unhelpful, outdated or wrong. See: m1 guide feedback")
+		}
+		id, err := memory.ParseID(rest[0])
+		if err != nil {
+			return err
+		}
+		f, err := memory.Feedback{Verdict: memory.Verdict(rest[1]), Reason: reason, Author: author()}.Check()
+		if err != nil {
+			return err
+		}
+		c, err := client.Connect(dir)
+		if err != nil {
+			return err
+		}
+		if err := c.Feedback(id, f); err != nil {
+			return explain(err, id)
+		}
+		return printID(id)
+	},
+	"stats": func(dir string, args []string) error {
+		if len(args) > 0 {
+			return errors.New("stats takes nothing else: m1 stats. See: m1 guide stats")
+		}
+		c, err := client.Connect(dir)
+		if err != nil {
+			return err
+		}
+		st, err := c.Stats()
+		if err != nil {
+			return err
+		}
+		printStats(stdout, st)
+		return nil
+	},
+}
+
+// count records what an agent did with memories. What a person does in a
+// terminal is not counted. A failure is not reported: the agent has its answer,
+// and a count that is missing does no harm.
+func count(c *client.Client, use memory.Use, ids ...string) {
+	if author() != memory.Me {
+		_ = c.Use(use, ids...)
+	}
 }
 
 // printGuide prints one page of the manual. The first one, when none is named,
@@ -259,7 +323,7 @@ func printGuide(dir string, pages []string) error {
 	if len(pages) > 0 {
 		page, err := guide.ReadFile("guide/" + pages[0] + ".txt")
 		if err != nil || len(pages) > 1 {
-			return fmt.Errorf("the guide has no page %q. Its pages are find, show, add, edit, delete and dates", strings.Join(pages, " "))
+			return fmt.Errorf("the guide has no page %q. Its pages are find, show, add, edit, delete, feedback, stats and dates", strings.Join(pages, " "))
 		}
 		_, err = stdout.Write(page)
 		return err
@@ -349,16 +413,9 @@ func options(command string, args []string) (change memory.Change, text bool, re
 			return nil
 		})
 	}
-	for {
-		if err := flags.Parse(args); err != nil {
-			// Cut short, as it may quote a whole text that starts with a dash.
-			return change, false, 0, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe %s. See: m1 guide %s", err, names, page)
-		}
-		if flags.NArg() == 0 {
-			break
-		}
-		// Parse stops at what is not an option. More may come after it.
-		rest, args = append(rest, flags.Arg(0)), flags.Args()[1:]
+	if rest, err = parse(flags, args); err != nil {
+		// Cut short, as it may quote a whole text that starts with a dash.
+		return change, false, 0, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe %s. See: m1 guide %s", err, names, page)
 	}
 	if importance != nil {
 		level, err := memory.ParseImportance(*importance)
@@ -388,6 +445,20 @@ func options(command string, args []string) (change memory.Change, text bool, re
 		change.Refs = &ids
 	}
 	return change, text, revision, rest, nil
+}
+
+// parse reads options wherever they are, and returns what is not one.
+func parse(flags *flag.FlagSet, args []string) (rest []string, err error) {
+	for {
+		if err := flags.Parse(args); err != nil {
+			return nil, err
+		}
+		if flags.NArg() == 0 {
+			return rest, nil
+		}
+		// Parse stops at what is not an option. More may come after it.
+		rest, args = append(rest, flags.Arg(0)), flags.Args()[1:]
+	}
 }
 
 func setText(change *memory.Change, text string) {
@@ -463,8 +534,46 @@ func printMemory(w io.Writer, m memory.Full) {
 			fmt.Fprintf(w, "%s: %s\n", f[0], f[1])
 		}
 	}
+	for _, d := range m.Disputes {
+		fmt.Fprintf(w, "disputed: %s, %s, by %s: %s\n", d.Verdict, d.At.Local().Format(time.DateOnly), d.Author, d.Reason)
+	}
 	fmt.Fprintf(w, "\n%s\n", m.Text())
 	(&printer{w: w, today: today, started: true}).section("REFERENCES", m.References)
+}
+
+func printStats(w io.Writer, st memory.Stats) {
+	share := func(n, all int) string {
+		if all == 0 {
+			return fmt.Sprint(n)
+		}
+		return fmt.Sprintf("%d (%d%%)", n, (100*n+all/2)/all)
+	}
+	fmt.Fprintf(w, "FROM %s TO %s\n", st.From, st.Until)
+	fmt.Fprintf(w, "searches by agents: %d\n", st.Searches)
+	fmt.Fprintf(w, "  found nothing: %s\n", share(st.Empty, st.Searches))
+	fmt.Fprintf(w, "memories: %d\n", st.Memories)
+	fmt.Fprintf(w, "  found: %s\n", share(st.Found, st.Memories))
+	fmt.Fprintf(w, "  read: %s\n", share(st.Read, st.Memories))
+	fmt.Fprintf(w, "  helped: %s\n", share(st.Helped, st.Memories))
+	fmt.Fprintf(w, "  unhelpful: %s\n", share(st.Unhelpful, st.Memories))
+
+	out := &printer{w: w, today: st.Until, started: true}
+	for _, list := range []struct {
+		title    string
+		memories []memory.Used
+	}{{"HELPED MOST", st.Best}, {"UNHELPFUL", st.Worst}} {
+		if len(list.memories) > 0 {
+			out.note(list.title)
+		}
+		for _, m := range list.memories {
+			fmt.Fprintf(w, "%s · helped %d · unhelpful %d · read %d · found %d · %s\n", m.ID, m.Helped, m.Unhelpful, m.Read, m.Found, m.Fact)
+		}
+	}
+	out.section("DISPUTED", st.Disputed)
+	out.section("NEVER USED", st.Unfound)
+	if st.UnfoundFrom != "" {
+		out.note("From " + st.UnfoundFrom + " on, the memories that no agent uses are listed here.")
+	}
 }
 
 // printer writes sections of facts, each memory at most once.
@@ -490,6 +599,9 @@ func (p *printer) section(title string, memories []memory.Memory) {
 		}
 		if label := m.Label(p.today); label != "" {
 			line = append(line, label)
+		}
+		if m.Disputed != "" {
+			line = append(line, "disputed: "+string(m.Disputed))
 		}
 		if m.Deleted {
 			line = append(line, "deleted")
