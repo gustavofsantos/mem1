@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -72,6 +73,9 @@ func run(args []string) error {
 	switch verb {
 	case "guide", "help", "-h", "--help":
 		return printGuide(dir, args)
+	case "--version":
+		_, err := fmt.Fprintln(stdout, "m1", version())
+		return err
 	case "daemon": // started by the client; people and agents never need it
 		return daemon.Run(dir, daemon.IdleTimeout)
 	}
@@ -83,6 +87,15 @@ func run(args []string) error {
 		return printGuide(dir, []string{verb})
 	}
 	return command(dir, args)
+}
+
+// version is the tag of the release, or what Go makes of the commit when there
+// is none.
+func version() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" {
+		return strings.TrimPrefix(info.Main.Version, "v")
+	}
+	return "unknown"
 }
 
 var commands = map[string]func(dir string, args []string) error{

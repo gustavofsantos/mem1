@@ -1,7 +1,7 @@
 SEEDS ?= 40
 FUZZTIME ?= 1m
 
-.PHONY: help install try drive check stress fuzz
+.PHONY: help install try drive check stress fuzz dist
 
 help: ## list these commands
 	@awk -F ':.*## ' '/^[a-z]+:.*## / { printf "make %-9s %s\n", $$1, $$2 }' Makefile
@@ -28,3 +28,6 @@ stress: ## random sessions in the interface (SEEDS=40)
 fuzz: ## random input for the validity and the store (FUZZTIME=1m each)
 	go test ./internal/memory -fuzz FuzzValidity -fuzztime $(FUZZTIME)
 	go test ./internal/store -fuzz FuzzStore -fuzztime $(FUZZTIME)
+
+dist: ## the archives of the release that the current commit is tagged as
+	./dist.sh
