@@ -26,3 +26,5 @@ a script with `make drive < script` (the first lines of
 After a change to what is accepted or how it is saved, try more random input:
 `make fuzz`. Commit the failing input that it leaves in `testdata` along with
 the fix.
+
+To release a version, follow `RELEASING.md`.

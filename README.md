@@ -8,12 +8,19 @@ before they start a task. You read, search and correct the same memory.
 
 ## Install
 
-Needs Go 1.27 or newer. The interface uses [Nerd Font](https://www.nerdfonts.com) icons.
+On macOS or Linux, with [Homebrew](https://brew.sh):
 
 ```sh
-git clone https://github.com/gustavofsantos/mem1
-cd mem1 && go install ./cmd/m1
+brew install gustavofsantos/tap/mem1
 ```
+
+Without it, download an archive from the
+[releases](https://github.com/gustavofsantos/mem1/releases), or build it with
+Go 1.27 or newer: `go install github.com/gustavofsantos/mem1/cmd/m1@latest`.
+`gh attestation verify <archive> -R gustavofsantos/mem1` proves that an archive
+was built from this repository.
+
+The interface uses [Nerd Font](https://www.nerdfonts.com) icons.
 
 The command is `m1`. It was `mem1` before: your memories stay where they are,
 but delete the old binary (`rm "$(which mem1)"`) and change `mem1 guide` to

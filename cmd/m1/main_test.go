@@ -204,8 +204,9 @@ func TestGuideForAgents(t *testing.T) {
 	}
 	contains(t, pages.ok("", "guide", "add"), "m1 add --importance high <<'EOF'")
 	contains(t, pages.ok("", "guide", "dates"), "--rrule")
+	contains(t, pages.ok("", "--version"), "m1 ")
 	if _, err := os.Stat(filepath.Join(pages.dir, "mem1.sock")); err == nil {
-		t.Error("a page of the guide started the daemon")
+		t.Error("a page of the guide or the version started the daemon")
 	}
 	pages.fails("Its pages are find", "", "guide", "tags")
 }
