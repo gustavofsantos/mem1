@@ -7,4 +7,6 @@ OUTPUT
     One field per line, then the fact and the details.
 
     applies     what its dates mean today
+    disputed    why someone found it outdated or wrong: check before you rely on
+                it, and then correct it or say that it helped
     REFERENCES  the current fact of each memory it refers to

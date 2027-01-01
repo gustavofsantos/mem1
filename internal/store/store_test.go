@@ -624,6 +624,28 @@ func TestMigrateFromVersion3(t *testing.T) {
 	}
 }
 
+func TestMigrateFromVersion4(t *testing.T) {
+	path := version2(t)
+	raw(t, path, schema3+";"+schema4+"; PRAGMA user_version = 4")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Use(memory.Read, []string{"aaaaaa"}); err != nil {
+		t.Error(err)
+	}
+	if st, err := s.Stats(); err != nil || st.Read != 1 || st.Memories != 1 || st.From != memory.Today() {
+		t.Errorf("%+v, %v", st, err)
+	}
+	s.Close()
+	if version, revisions := versionOf(t, path); version != schemaVersion || revisions != 3 {
+		t.Errorf("version %d with %d revisions", version, revisions)
+	}
+	if version, _ := versionOf(t, filepath.Join(filepath.Dir(path), "mem1-version4.db")); version != 4 {
+		t.Errorf("the backup is version %d", version)
+	}
+}
+
 func TestNoMigrationWithoutBackup(t *testing.T) {
 	path := version2(t)
 	backup := filepath.Join(filepath.Dir(path), "mem1-version2.db")

@@ -1,0 +1,27 @@
+NAME
+    m1 feedback - say what a memory was worth after using it; prints its id
+
+    m1 feedback <id> helped
+    m1 feedback <id> unhelpful
+    m1 feedback <id> outdated --reason '<what you observed>'
+    m1 feedback <id> wrong --reason '<what you observed>'
+
+WHAT TO SAY
+    helped      It changed what you did: avoided a mistake, saved a search or
+                settled a decision. Once per task is enough.
+    unhelpful   It is true, but reading it was of no use.
+    outdated    It was true, and no longer is.
+    wrong       It does not match what you observe, whatever the cause.
+
+    Outdated and wrong mark the memory as disputed in every search, with your
+    reason, until its text or dates change or someone says that it helped. If
+    you know what is true now, correct it instead: m1 guide edit.
+
+OPTIONS
+    --reason <sentence>
+        What you observed, at most 280 characters. Only for outdated and wrong,
+        which need it. Keep the single quotes, or the shell will run what is
+        between backticks. Leave out anything secret.
+
+EXAMPLE
+m1 feedback k3f9x2 wrong --reason 'No function `chargeOnce` exists in the code.'

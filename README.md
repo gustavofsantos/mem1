@@ -78,11 +78,31 @@ m1 edit add <id> --ref <id>
 m1 edit remove <id> --ref <id>
                         change the set of references
 m1 delete <id>          remove a memory
+m1 feedback <id> <helped|unhelpful|outdated|wrong> [--reason <sentence>]
+                        say what a memory was worth; outdated and wrong
+                        need the reason, and mark it as disputed
+m1 stats                how much agents find, read and are helped by memories
 m1 guide [page]         the manual, one page at a time
 ```
 
 m1 recognizes Claude Code, Cursor, Codex and Gemini CLI from the variables
 they set, and marks what they write.
+
+## Are the memories useful?
+
+`m1 stats` tells, for the last 30 days:
+
+- how many searches by agents found nothing
+- how many memories were found, read with `m1 show`, and helped
+- which ones helped most, were unhelpful or disputed, and which no agent used
+
+Agents say what a memory was worth with `m1 feedback`. They may forget to, so
+the real numbers can be higher. The counts cannot tell when a search missed a
+memory that would have helped. Your own searches and reading are not counted.
+
+A memory that someone found `outdated` or `wrong` is **disputed**: agents see it
+in every search, and you see it in the interface, with the reason. It stays so
+until its text or dates change, or someone says after that that it `helped`.
 
 ## What a memory is
 
@@ -115,7 +135,8 @@ process starts by itself and stops after 30 minutes without use.
 
 Data is in `~/.local/share/mem1`, or in `$MEM1_DIR`:
 
-- `mem1.db`: every revision, and the memories you deleted
+- `mem1.db`: every revision, the memories you deleted, the feedback, and how many
+  times a day agents used each memory, but not what they searched for
 - `mem1-version3.db`, or another number: a copy from before an update that changed `mem1.db`, if
   there was one. Delete it when you no longer want it
 - `drafts/`: what you have not saved yet

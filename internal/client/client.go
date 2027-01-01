@@ -242,6 +242,27 @@ func (c *Client) Tags() ([]memory.Tag, error) {
 	return out, err
 }
 
+// Use counts one use of each memory, or a search that found none.
+func (c *Client) Use(use memory.Use, ids ...string) error {
+	return c.call("POST", "/uses", api.Use{Use: use, IDs: ids}, nil)
+}
+
+// Feedback saves what an author says about a memory.
+func (c *Client) Feedback(id string, f memory.Feedback) error {
+	f, err := f.Check() // before JSON replaces invalid UTF-8 silently
+	if err != nil {
+		return err
+	}
+	return c.call("POST", "/memories/"+url.PathEscape(id)+"/feedback", f, nil)
+}
+
+// Stats sums up how much agents used the memories in the last days.
+func (c *Client) Stats() (memory.Stats, error) {
+	var out memory.Stats
+	err := c.call("GET", "/stats", nil, &out)
+	return out, err
+}
+
 // Watch calls changed after every write, until ctx ends.
 func (c *Client) Watch(ctx context.Context, changed func()) {
 	c.follow(ctx, "GET", "/changes", changed)

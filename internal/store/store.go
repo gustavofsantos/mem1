@@ -32,10 +32,15 @@ var schema string
 //go:embed schema3.sql
 var schema3 string
 
-// schema4 is what version 4 adds to that.
+// schema4 is what version 4 adds to that, and never changes either.
 //
 //go:embed schema4.sql
 var schema4 string
+
+// schema5 is what version 5 adds to that.
+//
+//go:embed schema5.sql
+var schema5 string
 
 // ErrNotFound means no memory in use has the given id.
 var ErrNotFound = errors.New("memory not found")
@@ -93,7 +98,7 @@ func Open(path string) (*Store, error) {
 
 // schemaVersion grows with each change to the schema. Version 1 was a draft
 // that never left development.
-const schemaVersion = 4
+const schemaVersion = 5
 
 // explain says what to do about a database that did not open.
 func explain(path string, err error) error {
@@ -126,12 +131,14 @@ func migrate(db *sql.DB, path string) error {
 		return nil
 	case version > schemaVersion:
 		return errors.New("the database was created by a newer mem1; update this binary")
+	case version == 4:
+		statements = schema5
 	case version == 3:
-		statements = schema4
+		statements = schema4 + ";" + schema5
 	case version == 2:
-		statements = schema3 + ";" + schema4
+		statements = schema3 + ";" + schema4 + ";" + schema5
 	case version == 0:
-		statements = schema + ";" + schema3 + ";" + schema4
+		statements = schema + ";" + schema3 + ";" + schema4 + ";" + schema5
 	default:
 		return errors.New("the database is from a draft of mem1 that this version cannot read; move mem1.db to another place to start again")
 	}
@@ -330,6 +337,12 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 	if err := setPeriods(tx, seq, content.Validity, periods); err != nil {
 		return m, err
 	}
+	// A change to the text or the dates answers a dispute, and others do not.
+	disputed, err := texts(tx, "SELECT verdict FROM disputes WHERE seq = ? ORDER BY n DESC LIMIT 1", seq)
+	if err != nil {
+		return m, err
+	}
+	m.Disputed = memory.Verdict(strings.Join(disputed, ""))
 	return m, verify(tx, seq, m, periods)
 }
 
@@ -572,7 +585,7 @@ func newID(tx *sql.Tx) (string, error) {
 // Get returns a memory, the ones it refers to, deleted or not, and the ones that
 // refer to it.
 func (s *Store) Get(id string) (memory.Full, error) {
-	_, m, err := get(s.db, id)
+	seq, m, err := get(s.db, id)
 	if err != nil {
 		return memory.Full{}, err
 	}
@@ -586,6 +599,9 @@ func (s *Store) Get(id string) (memory.Full, error) {
 			return memory.Full{}, err
 		}
 		full.References = append(full.References, r)
+	}
+	if full.Disputes, err = s.disputes(seq); err != nil {
+		return full, err
 	}
 	full.ReferredBy, err = query(s.db, "WHERE deleted_at IS NULL AND instr(refs, ?) > 0 ORDER BY created_at DESC", id)
 	return full, err
@@ -700,7 +716,8 @@ func matchExpr(words string) string {
 
 const columns = `latest.seq, id, latest.fact, latest.details, importance,
 	coalesce(valid_from, ''), coalesce(valid_until, ''), coalesce(rrule, ''), refs,
-	revision, author, created_at, deleted_at IS NOT NULL`
+	revision, author, created_at, deleted_at IS NOT NULL,
+	coalesce((SELECT verdict FROM disputes d WHERE d.seq = latest.seq ORDER BY n DESC LIMIT 1), '')`
 
 // queryer is a database or a transaction.
 type queryer interface {
@@ -740,9 +757,11 @@ func query(q queryer, where string, args ...any) ([]memory.Memory, error) {
 	return found, rows.Err()
 }
 
-func scan(rows *sql.Rows) (seq int64, m memory.Memory, err error) {
+// scan reads columns, and into before what the query has before them.
+func scan(rows *sql.Rows, before ...any) (seq int64, m memory.Memory, err error) {
 	var ms int64
-	if err := rows.Scan(&seq, &m.ID, &m.Fact, &m.Details, &m.Importance, &m.From, &m.Until, &m.RRule, &m.Refs, &m.Revision, &m.Author, &ms, &m.Deleted); err != nil {
+	into := append(before, &seq, &m.ID, &m.Fact, &m.Details, &m.Importance, &m.From, &m.Until, &m.RRule, &m.Refs, &m.Revision, &m.Author, &ms, &m.Deleted, &m.Disputed)
+	if err := rows.Scan(into...); err != nil {
 		return 0, m, err
 	}
 	m.RevisedAt = time.UnixMilli(ms)

@@ -17,4 +17,6 @@ OUTPUT
     not always · fact. At most 10 results.
 
     CRITICAL  Applies today. Printed by every search: follow it.
+    disputed  Someone found it outdated or wrong. See why with m1 show <id>, and
+              check it before you rely on it.
     [more]    The memory has details: m1 show <id>.

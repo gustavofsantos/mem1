@@ -9,7 +9,8 @@
 - Colors come from the terminal. Never paint a background other than the
   selected row's.
 - Revisions never change. `tags`, `search` and `periods` are indexes that can be
-  computed again from them.
+  computed again from them. `uses`, `searches` and `feedback` cannot, and never
+  hold the text of a query.
 - What agents set is an explicit option, never a convention inside the text.
 - Errors say what to do next; agents learn the tool from them.
 
