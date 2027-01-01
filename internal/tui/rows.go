@@ -25,6 +25,10 @@ type row struct {
 	body        string
 	attached    bool // belongs to the row above, with no space between
 	quiet       bool // one line of a dense list, such as the tags
+	section     bool // the title of the rows that follow
+	// A compact row is a memory on one line, with more in place once it is open.
+	compact, open, marked bool
+	details               string
 }
 
 // rows is a list with one selected row, scrolled to keep it in sight.
@@ -37,6 +41,8 @@ type rows struct {
 	above, below int
 	words        []string
 	want         string // id to select once it arrives
+	// By id, so that they outlive a load. Of a section, open is what it is not.
+	open, marked map[string]bool
 }
 
 // set replaces the items and keeps the same one selected when it is still
@@ -76,6 +82,18 @@ func (r *rows) current() *row {
 	return &r.items[r.cursor]
 }
 
+// toggle changes whether id is in one of the sets of r.
+func toggle(set *map[string]bool, id string) {
+	if *set == nil {
+		*set = map[string]bool{}
+	}
+	if (*set)[id] {
+		delete(*set, id)
+	} else {
+		(*set)[id] = true
+	}
+}
+
 // move handles the arrow keys and reports whether the key was one. They go
 // through a row that is taller than the screen before they leave it.
 func (r *rows) move(key string) bool {
@@ -104,6 +122,10 @@ func (r *rows) render(width, height int, th theme) string {
 	var lines []string
 	first, last := 0, 0 // lines of the selected row
 	for i, item := range r.items {
+		item.marked = r.marked[item.id]
+		if item.compact {
+			item.open = r.open[item.id]
+		}
 		if i > 0 && !item.attached && !item.quiet {
 			lines = append(lines, "")
 		}
@@ -132,6 +154,18 @@ func (r row) render(width int, th theme, selected bool, words []string) []string
 	pad := func(n int) string { return style(th.text).Render(strings.Repeat(" ", max(0, n))) }
 	line := func(s string) string { return pad(len(margin)) + s + pad(width-len(margin)-ansi.StringWidth(s)) }
 
+	if r.section {
+		icon := iconNext
+		if r.open {
+			icon = iconDown
+		}
+		name := ansi.Truncate(r.body, max(0, inner-ansi.StringWidth(icon+" "+r.right)-2), "…")
+		gap := inner - ansi.StringWidth(icon+" "+name+r.right)
+		return []string{line(style(th.dim).Render(icon+" ") + style(th.text).Bold(true).Render(name) + pad(gap) + style(th.dim).Render(r.right))}
+	}
+	if r.compact {
+		return r.renderCompact(inner, line, pad, style, th, words)
+	}
 	if r.quiet {
 		body := ansi.Truncate(r.body, inner-ansi.StringWidth(r.right)-2, "…")
 		gap := inner - ansi.StringWidth(body) - ansi.StringWidth(r.right)
@@ -172,6 +206,47 @@ func (r row) render(width int, th theme, selected bool, words []string) []string
 		out = append(out, line(""))
 	}
 	write(r.body, style(th.text))
+	return out
+}
+
+// renderCompact puts a memory on one line, or all of it when it is open.
+func (r row) renderCompact(inner int, line func(string) string, pad func(int) string, style func(lipgloss.Style) lipgloss.Style, th theme, words []string) []string {
+	mark := pad(2)
+	if r.marked {
+		mark = style(th.accent).Render("* ")
+	}
+	right := ansi.Truncate(r.right, max(0, inner/2), "…")
+	room := max(1, inner-4-ansi.StringWidth(right))
+	level, font := "", style(th.text)
+	switch r.level {
+	case memory.Critical:
+		level, font = "critical ", style(th.bad.Bold(true))
+	case memory.High:
+		level, font = "high ", style(th.accent)
+	}
+	lines := wrap(level+strings.ReplaceAll(r.body, "\n", " "), room)
+	if !r.open && len(lines) > 1 {
+		lines = []string{ansi.Truncate(wrap(level+strings.ReplaceAll(r.body, "\n", " "), 1<<20)[0], room, "…")}
+	}
+	var out []string
+	for i, text := range lines {
+		styled := ""
+		if rest, ok := strings.CutPrefix(text, level); ok && i == 0 && level != "" {
+			styled, text = font.Render(level), rest
+		}
+		styled += paint(text, style(th.text), style(th.dim), style(th.accent), words)
+		if i == 0 {
+			styled = mark + styled + pad(inner-2-ansi.StringWidth(lines[0])-ansi.StringWidth(right)) + style(th.dim).Render(right)
+		} else {
+			styled = pad(2) + styled
+		}
+		out = append(out, line(styled))
+	}
+	if r.open && r.details != "" {
+		for _, text := range wrap(r.details, max(1, inner-4)) {
+			out = append(out, line(pad(4)+paint(text, style(th.dim), style(th.dim), style(th.accent), words)))
+		}
+	}
 	return out
 }
 
@@ -261,6 +336,18 @@ func byline(m memory.Memory) string {
 	}
 	if label := m.Label(memory.Today()); label != "" {
 		s = label + "  " + s
+	}
+	return s
+}
+
+// shortByline is the part of byline that matters most, for one line.
+func shortByline(m memory.Memory) string {
+	s := m.Label(memory.Today())
+	if s == "" {
+		s = when(m.RevisedAt, time.Now())
+	}
+	if m.Author != memory.Me {
+		s += " " + iconAgent
 	}
 	return s
 }

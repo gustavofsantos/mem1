@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -44,13 +45,17 @@ type view interface {
 }
 
 // key is one action offered in the footer.
-type key struct{ name, label string }
+type key struct {
+	name, label string
+	item        bool // acts on what is selected
+	more        bool // only in the menu, not in the footer
+}
 
 // Messages that views send to the app.
 type (
 	push    struct{ view view }
 	edit    struct{ draft draft }
-	remove  struct{ id string }
+	remove  struct{ ids []string }
 	retry   struct{ draft draft }
 	changed struct{} // something was written, here or by an agent
 	// loaded carries the result of a load. Running it in the update loop is
@@ -58,7 +63,7 @@ type (
 	loaded struct{ apply func() }
 	// removed, edited and saved report how an action ended.
 	removed struct {
-		id  string
+		ids []string // the ones that were deleted, even if another failed
 		err error
 	}
 	edited struct {
@@ -71,8 +76,8 @@ type (
 		err   error
 	}
 	restored struct {
-		id  string
-		err error
+		left []string // not restored
+		err  error
 	}
 )
 
@@ -101,9 +106,10 @@ type app struct {
 	stack         []view
 	width, height int
 	theme         theme
-	undo          string // id of the last deletion, while it can be undone
-	busy          bool   // a draft or a deletion is not finished, one at a time
-	notice        string // why the last action failed, until the next key
+	undo          [][]string // the deletions that can be undone, each with its ids
+	menu          bool       // shows every key, until the next one
+	busy          bool       // a draft or a deletion is not finished, one at a time
+	notice        string     // why the last action failed, until the next key
 }
 
 func newApp(c *client.Client, dir string) *app {
@@ -137,29 +143,38 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case changed:
 		return a, a.top().load()
 	case push:
-		a.stack, a.undo = append(a.stack, msg.view), ""
+		a.stack, a.undo = append(a.stack, msg.view), nil
 		return a, msg.view.load()
 
 	case remove:
-		if a.busy || msg.id == a.undo {
+		if a.busy || slices.ContainsFunc(a.undo, func(ids []string) bool { return slices.Contains(ids, msg.ids[0]) }) {
 			return a, nil // the key was pressed twice
 		}
 		a.busy = true
-		return a, func() tea.Msg { return removed{msg.id, a.client.Delete(msg.id)} }
+		return a, func() tea.Msg {
+			for i, id := range msg.ids {
+				if err := a.client.Delete(id); err != nil {
+					return removed{msg.ids[:i], err}
+				}
+			}
+			return removed{msg.ids, nil}
+		}
 	case removed:
 		a.busy = false
 		if msg.err != nil {
 			a.notice = msg.err.Error()
+		}
+		if len(msg.ids) == 0 {
 			return a, nil
 		}
-		a.undo = msg.id
-		if t, ok := a.top().(*memoryView); ok && t.id == msg.id {
+		a.undo = append(a.undo, msg.ids)
+		if t, ok := a.top().(*memoryView); ok && t.id == msg.ids[0] {
 			return a, a.pop()
 		}
 		return a, a.top().load()
 	case restored:
 		if msg.err != nil {
-			a.notice, a.undo = msg.err.Error(), msg.id // it can be tried again
+			a.notice, a.undo = msg.err.Error(), append(a.undo, msg.left) // it can be tried again
 		}
 		return a, a.top().load()
 
@@ -167,7 +182,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if a.busy {
 			return a, nil
 		}
-		a.undo = ""
+		a.undo = nil
 		cmd, err := msg.draft.open(filepath.Join(a.dir, "drafts"))
 		if err != nil {
 			a.notice = err.Error()
@@ -215,16 +230,35 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *app) press(msg tea.KeyPressMsg) tea.Cmd {
 	a.notice = ""
+	// The menu closes with any key, and the key still does what it says.
+	menu := a.menu
+	a.menu = false
 	switch msg.String() {
+	case "?":
+		if a.hasMenu() {
+			a.menu = !menu
+			return nil
+		}
 	case "ctrl+c":
 		return tea.Quit
 	case "esc":
-		a.undo = ""
+		if menu {
+			return nil
+		}
+		a.undo = nil
 		return a.pop()
 	case "ctrl+z":
-		if id := a.undo; id != "" {
-			a.undo = ""
-			return func() tea.Msg { return restored{id, a.client.Restore(id)} }
+		if n := len(a.undo); n > 0 {
+			ids := a.undo[n-1]
+			a.undo = a.undo[:n-1]
+			return func() tea.Msg {
+				for i, id := range ids {
+					if err := a.client.Restore(id); err != nil {
+						return restored{ids[i:], err}
+					}
+				}
+				return restored{}
+			}
 		}
 		return nil
 	}
@@ -263,17 +297,23 @@ func (a *app) View() tea.View {
 	width := min(a.width, maxWidth)
 	th := a.theme
 	// What went wrong is shown whole, as far as there is room for it.
-	var notice []string
-	if a.notice != "" {
-		notice = wrap(a.notice, width-2*len(margin))
-		notice = notice[:min(len(notice), a.height-chrome)]
+	foot := []string{""}
+	switch {
+	case a.notice != "":
+		foot = wrap(a.notice, width-2*len(margin))
+		for i := range foot {
+			foot[i] = th.bad.Render(foot[i])
+		}
+	case a.menu && a.hasMenu():
+		foot = a.allKeys(width - 2*len(margin))
 	}
+	foot = foot[:min(len(foot), a.height-chrome)]
 	lines := []string{
 		margin + a.header(width-2*len(margin)),
 		th.line.Render(strings.Repeat("─", width)),
 		"",
 	}
-	height := a.height - chrome - max(0, len(notice)-1)
+	height := a.height - chrome - (len(foot) - 1)
 	body := strings.Split(a.top().render(width, height, th), "\n")
 	body = body[:min(len(body), height)]
 	lines = append(lines, body...)
@@ -281,11 +321,11 @@ func (a *app) View() tea.View {
 		lines = append(lines, "")
 	}
 	lines = append(lines, "")
-	for _, line := range notice {
-		lines = append(lines, margin+th.bad.Render(line))
+	if foot[0] == "" {
+		foot[0] = a.footer(width - 2*len(margin)) // after render, which says if there is more
 	}
-	if notice == nil {
-		lines = append(lines, margin+a.footer(width-2*len(margin)))
+	for _, line := range foot {
+		lines = append(lines, margin+line)
 	}
 
 	left := strings.Repeat(" ", (a.width-width)/2)
@@ -318,20 +358,75 @@ func (a *app) header(width int) string {
 }
 
 func (a *app) footer(width int) string {
-	keys := a.top().keys()
-	if a.undo != "" {
-		keys = append(keys, key{"ctrl+z", "undo"})
+	const gap = "   "
+	var tail []key
+	if len(a.undo) > 0 {
+		tail = append(tail, key{name: "ctrl+z", label: "undo"})
+	}
+	if a.hasMenu() {
+		tail = append(tail, key{name: "?", label: "more"})
 	}
 	leave := "back"
 	if len(a.stack) == 1 {
 		leave = "quit"
 	}
-	keys = append(keys, key{"esc", leave})
+	tail = append(tail, key{name: "esc", label: leave})
+	end := a.renderKeys(tail, gap)
+	room := width - ansi.StringWidth(end)
+	var keys []key
+	for _, k := range a.top().keys() {
+		// What does not fit is in the menu, when there is one.
+		if !k.more && (!a.hasMenu() || ansi.StringWidth(a.renderKeys(append(keys, k), gap)+gap) <= room) {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) > 0 {
+		end = a.renderKeys(keys, gap) + gap + end
+	}
+	return ansi.Truncate(end, width, "…")
+}
+
+func (a *app) renderKeys(keys []key, gap string) string {
 	var parts []string
 	for _, k := range keys {
 		parts = append(parts, a.theme.text.Render(k.name)+" "+a.theme.dim.Render(k.label))
 	}
-	return ansi.Truncate(strings.Join(parts, "   "), width, "…")
+	return strings.Join(parts, gap)
+}
+
+func (a *app) hasMenu() bool {
+	return slices.ContainsFunc(a.top().keys(), func(k key) bool { return k.more })
+}
+
+// allKeys is the footer as a menu: what acts on the selected row is on the
+// left, and the rest on the right.
+func (a *app) allKeys(width int) []string {
+	var item, rest []string
+	for _, k := range a.top().keys() {
+		text := a.renderKeys([]key{k}, "")
+		if k.item {
+			item = append(item, text)
+		} else {
+			rest = append(rest, text)
+		}
+	}
+	if len(a.undo) > 0 {
+		rest = append(rest, a.renderKeys([]key{{name: "ctrl+z", label: "undo"}}, ""))
+	}
+	rest = append(rest, a.renderKeys([]key{{name: "esc", label: "close this"}}, ""))
+	lines := []string{a.theme.line.Render(strings.Repeat("─", width))}
+	for i := range max(len(item), len(rest)) {
+		left, right := "", ""
+		if i < len(item) {
+			left = item[i]
+		}
+		if i < len(rest) {
+			right = rest[i]
+		}
+		left += strings.Repeat(" ", max(2, width/2-ansi.StringWidth(left)))
+		lines = append(lines, ansi.Truncate(left+right, width, "…"))
+	}
+	return lines
 }
 
 // isExit tells an editor that left with an error, such as :cq in Vim, from

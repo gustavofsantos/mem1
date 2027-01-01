@@ -20,7 +20,7 @@ func TestHeaderDropsTheOldestViews(t *testing.T) {
 		a.stack = append(a.stack, v)
 	}
 	got := ansi.Strip(a.header(76))
-	if ansi.StringWidth(got) > 76 || !strings.HasPrefix(got, "… ") || strings.Contains(got, "recent") {
+	if ansi.StringWidth(got) > 76 || !strings.HasPrefix(got, "… ") || strings.Contains(got, "memories") {
 		t.Errorf("header = %q", got)
 	}
 }

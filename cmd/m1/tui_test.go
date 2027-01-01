@@ -174,7 +174,7 @@ func TestInterfaceOutlivesTheDaemon(t *testing.T) {
 	u.wait("enter open")
 	m.killDaemon()
 	u.press("enter")
-	u.wait("d delete")
+	u.wait("e edit")
 	m.killDaemon()
 	u.press("d")
 	u.wait("ctrl+z undo")
@@ -191,7 +191,7 @@ func TestInterfaceEditsOneDraftAtATime(t *testing.T) {
 		t.Errorf("saved more than once:\n%s", out)
 	}
 	u.enter()
-	u.wait("d delete")
+	u.wait("e edit")
 	u.press("d", "d")
 	u.wait("ctrl+z undo")
 }
@@ -216,7 +216,7 @@ func TestInterfaceKeepsARefusedUndo(t *testing.T) {
 	}
 	u := m.open(80, 24)
 	u.enter()
-	u.wait("d delete")
+	u.wait("e edit")
 	u.press("d")
 	u.wait("ctrl+z undo")
 	id := m.ok("one more", "add", "--importance", "critical")
@@ -256,7 +256,7 @@ func stress(t *testing.T, seed uint64) {
 		t.Fatalf("%s\nlast steps: %s\nscreen:\n%s\n%s", fmt.Sprintf(format, args...),
 			strings.Join(steps[max(0, len(steps)-12):], ", "), u.Text(), m.panics())
 	}
-	keys := []string{"up", "down", "down", "enter", "enter", "f", "a", "e", "d", "s", "ctrl+z", "#", "x", " ", "backspace", "left", "home", "delete", "tab", "pgdown"}
+	keys := []string{"up", "down", "down", "enter", "enter", "f", "a", "e", "d", "s", "ctrl+z", "#", "x", " ", "backspace", "left", "home", "delete", "tab", "tab", "shift+tab", "space", "?", "pgdown"}
 	for range 120 {
 		step := ""
 		switch n := rnd.IntN(20); {
@@ -382,4 +382,38 @@ func nastyText(rnd *rand.Rand) string {
 		b.WriteString(" " + piece)
 	}
 	return b.String()
+}
+
+func TestInterfaceSections(t *testing.T) {
+	m := setup(t)
+	m.ok("Deploys are frozen #production\n\nMonth-end closing", "add", "--importance", "critical")
+	m.ok("first #team", "add")
+	m.ok("second #team", "add")
+	u := m.open(80, 24)
+	u.wait("first #team")
+	if text := u.settle(); strings.Contains(text, "Month-end") || !strings.Contains(text, "today") {
+		t.Errorf("details before they were asked for, or no sections:\n%s", text)
+	}
+	u.press("tab")
+	u.wait("Month-end closing")
+
+	// Both are deleted from the list, and one undo brings both back.
+	u.press("down", "down", "space", "space")
+	u.wait("delete 2 marked")
+	u.press("d")
+	u.wait("ctrl+z undo")
+	if out := m.ok("", "find", "#team"); strings.Contains(out, "first") || strings.Contains(out, "second") {
+		t.Errorf("not deleted:\n%s", out)
+	}
+	u.press("ctrl+z")
+	u.wait("first #team")
+	u.wait("second #team")
+
+	u.press("?")
+	u.wait("shift+tab all sections")
+	u.press("shift+tab")
+	u.press("?", "esc") // closes the menu, not the interface
+	if text := u.settle(); strings.Contains(text, "first") || !strings.Contains(text, "recent") && !strings.Contains(text, "new from agents") {
+		t.Errorf("sections did not close:\n%s", text)
+	}
 }

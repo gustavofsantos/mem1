@@ -72,7 +72,7 @@ func (o output) Write(b []byte) (int, error) {
 
 var names = map[string]cvt.KeyPressEvent{
 	"enter": {Code: cvt.KeyEnter}, "esc": {Code: cvt.KeyEscape}, "tab": {Code: cvt.KeyTab},
-	"backspace": {Code: cvt.KeyBackspace}, "delete": {Code: cvt.KeyDelete},
+	"shift+tab": {Code: cvt.KeyTab, Mod: cvt.ModShift}, "backspace": {Code: cvt.KeyBackspace}, "delete": {Code: cvt.KeyDelete},
 	"up": {Code: cvt.KeyUp}, "down": {Code: cvt.KeyDown}, "left": {Code: cvt.KeyLeft}, "right": {Code: cvt.KeyRight},
 	"home": {Code: cvt.KeyHome}, "end": {Code: cvt.KeyEnd}, "pgup": {Code: cvt.KeyPgUp}, "pgdown": {Code: cvt.KeyPgDown},
 	"space": {Code: cvt.KeySpace, Text: " "},

@@ -11,6 +11,7 @@ import (
 const (
 	iconSearch = "\uf002"
 	iconNext   = "\uf054"
+	iconDown   = "\uf078"
 	iconMore   = "\uf036" // has details
 	iconLink   = "\uf0c1"
 	iconAgent  = "\U000f06a9"

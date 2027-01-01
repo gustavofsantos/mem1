@@ -3,9 +3,11 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
@@ -19,42 +21,69 @@ import (
 // maxListed is how far back a list goes; find reaches the rest.
 const maxListed = 200
 
-// listView shows the latest memories, all of them or the ones under a tag.
-// Without a tag, what matters today comes first.
+// fromAgents is for how many days what agents wrote has its own section.
+const fromAgents = 7
+
+// listView shows memories in sections that open and close in place, or only
+// the ones under a tag. Keys act on the selected memory or on the marked ones.
 type listView struct {
-	client *client.Client
-	tag    string
-	rows   rows
-	loads  loads
-	empty  string // what to say when there are no rows
+	client   *client.Client
+	tag      string
+	sections []section
+	memories map[string]memory.Memory
+	closed   map[string]bool // sections, by name
+	rows     rows
+	loads    loads
+	empty    string // what to say when there are no rows
 }
 
-func newList(c *client.Client, tag string) *listView { return &listView{client: c, tag: tag} }
+// section is a part of a list. The only one of a tag has no name.
+type section struct {
+	name string
+	rows []row
+}
+
+func newList(c *client.Client, tag string) *listView {
+	return &listView{client: c, tag: tag, closed: map[string]bool{"tags": true}}
+}
 
 func (v *listView) title() string {
 	if v.tag != "" {
 		return "#" + v.tag
 	}
-	return "recent"
+	return "memories"
 }
 
 func (v *listView) load() tea.Cmd {
-	query := ""
-	if v.tag != "" {
-		query = "#" + v.tag
-	}
 	return v.loads.run(func() func() {
-		found, err := v.client.Find(query, maxListed)
-		if v.tag == "" && err == nil {
-			var n memory.Notices
-			n, err = v.client.Notices()
-			first := slices.Concat(n.Critical, n.Dates)
-			found = append(first, slices.DeleteFunc(found, func(m memory.Memory) bool {
-				return slices.ContainsFunc(first, func(f memory.Memory) bool { return f.ID == m.ID })
-			})...)
+		var sections []section
+		var all []memory.Memory
+		var err error
+		if v.tag != "" {
+			all, err = v.client.Find("#"+v.tag, maxListed)
+			sections = []section{{"", memoryRows(all)}}
+		} else {
+			sections, all, err = v.read()
 		}
 		return func() {
-			v.rows.set(memoryRows(found))
+			v.sections, v.memories = sections, map[string]memory.Memory{}
+			for _, m := range all {
+				v.memories[m.ID] = m
+			}
+			for id := range v.rows.marked {
+				if _, ok := v.memories[id]; !ok {
+					delete(v.rows.marked, id)
+				}
+			}
+			if len(v.rows.items) == 0 && v.rows.want == "" && len(all) > 0 {
+				v.rows.want = all[0].ID
+			}
+			for _, s := range sections {
+				if slices.ContainsFunc(s.rows, func(r row) bool { return r.id == v.rows.want }) {
+					delete(v.closed, s.name) // what was just written stays in sight
+				}
+			}
+			v.show()
 			v.empty = "Nothing here yet."
 			if err != nil {
 				v.empty = err.Error()
@@ -63,10 +92,120 @@ func (v *listView) load() tea.Cmd {
 	})
 }
 
+// read returns the sections of the first screen and all their memories. Each
+// memory is in the first section that it fits.
+func (v *listView) read() (sections []section, all []memory.Memory, err error) {
+	n, err := v.client.Notices()
+	if err != nil {
+		return nil, nil, err
+	}
+	found, err := v.client.Find("", maxListed)
+	if err != nil {
+		return nil, nil, err
+	}
+	tags, err := v.client.Tags()
+	if err != nil {
+		return nil, nil, err
+	}
+	today := slices.Concat(n.Critical, n.Dates)
+	since := time.Now().AddDate(0, 0, -fromAgents)
+	var agents, rest []memory.Memory
+	for _, m := range found {
+		switch {
+		case slices.ContainsFunc(today, func(f memory.Memory) bool { return f.ID == m.ID }):
+		case m.Author != memory.Me && m.RevisedAt.After(since):
+			agents = append(agents, m)
+		default:
+			rest = append(rest, m)
+		}
+	}
+	tagged := tagRows(tags, "")
+	for i := range tagged {
+		tagged[i].id, tagged[i].body = "#"+tagged[i].id, "  "+tagged[i].body
+	}
+	for _, s := range []section{{"today", memoryRows(today)}, {"new from agents", memoryRows(agents)}, {"tags", tagged}, {"recent", memoryRows(rest)}} {
+		if len(s.rows) > 0 {
+			sections = append(sections, s)
+		}
+	}
+	return sections, slices.Concat(today, agents, rest), nil
+}
+
+// show makes the rows of what is open.
+func (v *listView) show() {
+	var items []row
+	for _, s := range v.sections {
+		if s.name != "" {
+			items = append(items, row{id: sectionID(s.name), section: true, open: !v.closed[s.name], body: s.name, right: fmt.Sprint(len(s.rows))})
+		}
+		if !v.closed[s.name] {
+			items = append(items, s.rows...)
+		}
+	}
+	v.rows.set(items)
+}
+
+// sectionID is no id of a memory and no tag.
+func sectionID(name string) string { return "section " + name }
+
+// selected returns the memory under the cursor.
+func (v *listView) selected() (memory.Memory, bool) {
+	cur := v.rows.current()
+	if cur == nil || !cur.compact {
+		return memory.Memory{}, false
+	}
+	m, ok := v.memories[cur.id]
+	return m, ok
+}
+
+// targets returns what an action is for: the marked memories, or else the
+// selected one.
+func (v *listView) targets() []string {
+	if len(v.rows.marked) > 0 {
+		return slices.Sorted(maps.Keys(v.rows.marked))
+	}
+	if m, ok := v.selected(); ok {
+		return []string{m.ID}
+	}
+	return nil
+}
+
 func (v *listView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
+	cur := v.rows.current()
+	m, onMemory := v.selected()
 	switch k := msg.String(); k {
 	case "enter":
-		return openRow(v.client, v.rows.current()), nil
+		switch {
+		case cur == nil:
+		case cur.section:
+			v.fold(cur.body)
+		case cur.quiet:
+			return push{newList(v.client, strings.TrimPrefix(cur.id, "#"))}, nil
+		default:
+			return openRow(v.client, cur), nil
+		}
+	case "tab":
+		switch {
+		case cur != nil && cur.section:
+			v.fold(cur.body)
+		case onMemory:
+			toggle(&v.rows.open, cur.id)
+		}
+	case "shift+tab":
+		v.foldAll()
+	case "space":
+		if onMemory {
+			toggle(&v.rows.marked, cur.id)
+			v.rows.cursor = min(v.rows.cursor+1, len(v.rows.items)-1)
+		}
+	case "e":
+		if onMemory {
+			return edit{draft{verb: "edit", id: m.ID, revision: m.Revision, original: template(m.Content)}}, nil
+		}
+	case "d":
+		if ids := v.targets(); len(ids) > 0 {
+			return remove{ids}, nil
+		}
 	case "f":
 		if v.tag == "" {
 			return push{newFind(v.client)}, nil
@@ -83,15 +222,70 @@ func (v *listView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	return nil, nil
 }
 
+func (v *listView) fold(name string) {
+	toggle(&v.closed, name)
+	v.show()
+}
+
+// foldAll closes every section, or opens them when all are closed. The
+// section of the selected row stays selected.
+func (v *listView) foldAll() {
+	if v.tag != "" || len(v.rows.items) == 0 {
+		return
+	}
+	for v.rows.cursor > 0 && !v.rows.current().section {
+		v.rows.cursor--
+	}
+	closing := slices.ContainsFunc(v.sections, func(s section) bool { return !v.closed[s.name] })
+	for _, s := range v.sections {
+		v.closed[s.name] = closing
+	}
+	v.show()
+}
+
 func (v *listView) keys() []key {
 	var keys []key
-	if v.rows.current() != nil {
-		keys = append(keys, key{"enter", "open"})
+	cur := v.rows.current()
+	m, onMemory := v.selected()
+	switch {
+	case cur == nil:
+	case cur.section && v.closed[cur.body]:
+		keys = append(keys, key{name: "tab", label: "open", item: true})
+	case cur.section:
+		keys = append(keys, key{name: "tab", label: "close", item: true})
+	case onMemory:
+		if m.Details != "" || v.rows.open[m.ID] {
+			keys = append(keys, key{name: "tab", label: "details", item: true})
+		} else {
+			keys = append(keys, key{name: "tab", label: "whole fact", item: true})
+		}
+		keys = append(keys, key{name: "enter", label: "open", item: true})
+	default:
+		keys = append(keys, key{name: "enter", label: "open", item: true})
+	}
+	if n := len(v.targets()); n > 0 {
+		label := "delete"
+		if len(v.rows.marked) > 0 {
+			label = fmt.Sprintf("delete %d marked", n)
+		}
+		keys = append(keys, key{name: "d", label: label, item: true})
+	}
+	if onMemory {
+		keys = append(keys, key{name: "e", label: "edit", item: true, more: true})
+		mark := "mark"
+		if v.rows.marked[m.ID] {
+			mark = "unmark"
+		}
+		keys = append(keys, key{name: "space", label: mark, item: true, more: true})
 	}
 	if v.tag == "" {
-		keys = append(keys, key{"f", "find"})
+		keys = append(keys, key{name: "f", label: "find"})
 	}
-	return append(keys, key{"a", "add"})
+	keys = append(keys, key{name: "a", label: "add"})
+	if v.tag == "" && cur != nil {
+		keys = append(keys, key{name: "shift+tab", label: "all sections", more: true})
+	}
+	return keys
 }
 
 func (v *listView) render(width, height int, th theme) string {
@@ -113,9 +307,9 @@ func message(text string, width int, th theme) string {
 func memoryRows(memories []memory.Memory) []row {
 	var items []row
 	for _, m := range memories {
-		item := row{id: m.ID, level: level(m), left: byline(m), body: m.Fact}
+		item := row{id: m.ID, compact: true, attached: true, level: level(m), right: shortByline(m), body: m.Fact, details: m.Details}
 		if m.Details != "" {
-			item.right = iconMore
+			item.right = iconMore + " " + item.right
 		}
 		items = append(items, item)
 	}
@@ -227,6 +421,10 @@ func (v *findView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	if v.rows.move(msg.String()) {
 		return nil, nil
 	}
+	if cur := v.rows.current(); msg.String() == "tab" && cur != nil && cur.compact {
+		toggle(&v.rows.open, cur.id)
+		return nil, nil
+	}
 	before := v.input.Value()
 	var cmd tea.Cmd
 	v.input, cmd = v.input.Update(msg)
@@ -245,10 +443,15 @@ func (v *findView) paste(msg tea.PasteMsg) tea.Cmd {
 }
 
 func (v *findView) keys() []key {
-	if v.rows.current() == nil {
+	cur := v.rows.current()
+	if cur == nil {
 		return nil
 	}
-	return []key{{"enter", "open"}}
+	keys := []key{{name: "enter", label: "open"}}
+	if cur.compact {
+		keys = append([]key{{name: "tab", label: "details"}}, keys...)
+	}
+	return keys
 }
 
 func (v *findView) render(width, height int, th theme) string {
@@ -317,7 +520,7 @@ func (v *memoryView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	case k == "e":
 		return edit{draft{verb: "edit", id: v.id, revision: v.memory.Revision, original: template(v.memory.Content)}}, nil
 	case k == "d":
-		return remove{v.id}, nil
+		return remove{[]string{v.id}}, nil
 	}
 	return nil, nil
 }
@@ -327,11 +530,11 @@ func (v *memoryView) keys() []key {
 	case v.rows.current() == nil:
 		return nil
 	case v.onRef():
-		return []key{{"enter", "open"}}
+		return []key{{name: "enter", label: "open"}}
 	}
-	keys := []key{{"e", "edit"}, {"d", "delete"}}
+	keys := []key{{name: "e", label: "edit"}, {name: "d", label: "delete"}}
 	if v.rows.below > 0 {
-		keys = append([]key{{"down", "more"}}, keys...)
+		keys = append([]key{{name: "down", label: "more"}}, keys...)
 	}
 	return keys
 }
@@ -390,12 +593,12 @@ func (v *problemView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 }
 
 func (v *problemView) keys() []key {
-	keys := []key{{"e", "edit"}}
+	keys := []key{{name: "e", label: "edit"}}
 	if v.canSave() {
-		keys = append(keys, key{"s", "save"})
+		keys = append(keys, key{name: "s", label: "save"})
 	}
 	if v.below > 0 {
-		keys = append([]key{{"down", "more"}}, keys...)
+		keys = append([]key{{name: "down", label: "more"}}, keys...)
 	}
 	return keys
 }
