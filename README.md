@@ -104,6 +104,8 @@ process starts by itself and stops after 30 minutes without use.
 Data is in `~/.local/share/mem1`, or in `$MEM1_DIR`:
 
 - `mem1.db`: every revision, and the memories you deleted
+- `mem1-version2.db`: a copy from before an update that changed `mem1.db`, if
+  there was one. Delete it when you no longer want it
 - `drafts/`: what you have not saved yet
 - `daemon.log`: starts, stops and errors, never the text of a memory
 

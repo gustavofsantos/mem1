@@ -22,8 +22,15 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+// schema is version 2, and never changes: databases of that version exist.
+//
 //go:embed schema.sql
 var schema string
+
+// schema3 is what version 3 adds to it.
+//
+//go:embed schema3.sql
+var schema3 string
 
 // ErrNotFound means no memory in use has the given id.
 var ErrNotFound = errors.New("memory not found")
@@ -72,7 +79,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(db); err != nil {
+	if err := migrate(db, path); err != nil {
 		db.Close()
 		return nil, explain(path, err)
 	}
@@ -81,7 +88,7 @@ func Open(path string) (*Store, error) {
 
 // schemaVersion grows with each change to the schema. Version 1 was a draft
 // that never left development.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // explain says what to do about a database that did not open.
 func explain(path string, err error) error {
@@ -99,7 +106,7 @@ func explain(path string, err error) error {
 	return fmt.Errorf("opening %s: %w", path, err)
 }
 
-func migrate(db *sql.DB) error {
+func migrate(db *sql.DB, path string) error {
 	// Taking a write lock here makes the exclusive lock effective right away.
 	if _, err := db.Exec("BEGIN EXCLUSIVE; COMMIT"); err != nil {
 		return err
@@ -108,12 +115,19 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
+	statements := schema3
 	switch {
 	case version == schemaVersion:
 		return nil
 	case version > schemaVersion:
 		return errors.New("the database was created by a newer mem1; update this binary")
-	case version != 0:
+	case version == 2:
+		if err := backup(db, filepath.Join(filepath.Dir(path), "mem1-version2.db")); err != nil {
+			return err
+		}
+	case version == 0:
+		statements = schema + ";" + schema3
+	default:
 		return errors.New("the database is from a draft of mem1 that this version cannot read; move mem1.db to another place to start again")
 	}
 	tx, err := db.Begin()
@@ -121,10 +135,40 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schema + fmt.Sprintf(";PRAGMA user_version = %d", schemaVersion)); err != nil {
+	if _, err := tx.Exec(statements + fmt.Sprintf(";PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// backup copies the database to path before a migration. The copy has its
+// final name only when it is complete.
+func backup(db *sql.DB, path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("copying it to %s before an update: %w. Nothing was changed", path, err)
+		}
+	}()
+	part := path + ".tmp"
+	if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// SQLite takes an empty file, and this one other users cannot read.
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("VACUUM INTO ?", part)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(part, path)
+	}
+	if err != nil {
+		os.Remove(part)
+	}
+	return err
 }
 
 // Close releases the database.
