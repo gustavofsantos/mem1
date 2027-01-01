@@ -13,16 +13,16 @@
 - What agents set is an explicit option, never a convention inside the text.
 - Errors say what to do next; agents learn the tool from them.
 
-Check with `go vet ./... && go test ./...`. `cmd/m1/main_test.go` runs the real
-command and daemon. To try the interface on throwaway data:
-`MEM1_DIR=$(mktemp -d) go run ./cmd/m1`
+`make` lists the commands for working on mem1. Check with `make check`, which
+checks what CI does. `cmd/m1/main_test.go` runs the real command and daemon. To
+try the interface on throwaway data: `make try`
 
 `internal/screen` runs the interface in a terminal without a window. Use it from
-a script with `go run ./internal/screen/drive` (its first lines say how), or in
+a script with `make drive < script` (the first lines of
+`internal/screen/drive/main.go` say how to write one), or in
 `cmd/m1/tui_test.go`. After a change to the interface, try more random sessions:
-`go test ./cmd/m1 -run Stress -seeds 40`
+`make stress`
 
 After a change to what is accepted or how it is saved, try more random input:
-`go test ./internal/memory -fuzz FuzzValidity -fuzztime 1m` and
-`go test ./internal/store -fuzz FuzzStore -fuzztime 1m`. Commit the failing
-input that they leave in `testdata` along with the fix.
+`make fuzz`. Commit the failing input that it leaves in `testdata` along with
+the fix.
