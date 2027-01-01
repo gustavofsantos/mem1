@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/gustavofsantos/mem1/internal/api"
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 const startTimeout = 10 * time.Second
@@ -111,55 +111,55 @@ func (c *Client) logTail() string {
 // Shutdown asks the daemon to stop. The next Connect starts it again.
 func (c *Client) Shutdown() error { return c.call("POST", "/shutdown", nil, nil) }
 
-// Add saves text as a new thread.
-func (c *Client) Add(author, text string) ([]post.Post, error) {
-	var out []post.Post
-	err := c.call("POST", "/posts", api.Write{Author: author, Text: text}, &out)
+// Add saves a new memory.
+func (c *Client) Add(author string, change memory.Change) (memory.Memory, error) {
+	var out memory.Memory
+	err := c.call("POST", "/memories", api.Write{Author: author, Change: change}, &out)
 	return out, err
 }
 
-// Reply appends text to the thread that contains id.
-func (c *Client) Reply(id, author, text string) ([]post.Post, error) {
-	var out []post.Post
-	err := c.call("POST", "/posts", api.Write{ReplyTo: id, Author: author, Text: text}, &out)
+// Edit adds a revision to a memory. If revision is not zero and is no longer
+// the latest, the error is an *api.Error that holds the current memory.
+func (c *Client) Edit(id, author string, change memory.Change, revision int) (memory.Memory, error) {
+	var out memory.Memory
+	err := c.call("PUT", "/memories/"+url.PathEscape(id), api.Write{Author: author, Change: change, Revision: revision}, &out)
 	return out, err
 }
 
-// Edit replaces the text of a post. If rev is not zero and the post moved
-// past it, the error is an *api.Error that holds the current post.
-func (c *Client) Edit(id, author, text string, rev int) (post.Post, error) {
-	var out post.Post
-	err := c.call("PUT", "/posts/"+url.PathEscape(id), api.Write{Author: author, Text: text, Rev: rev}, &out)
-	return out, err
-}
-
-// Delete hides a post, or the whole thread if it is the first one.
+// Delete hides a memory.
 func (c *Client) Delete(id string) error {
-	return c.call("DELETE", "/posts/"+url.PathEscape(id), nil, nil)
+	return c.call("DELETE", "/memories/"+url.PathEscape(id), nil, nil)
 }
 
 // Restore undoes Delete.
 func (c *Client) Restore(id string) error {
-	return c.call("POST", "/posts/"+url.PathEscape(id)+"/restore", nil, nil)
+	return c.call("POST", "/memories/"+url.PathEscape(id)+"/restore", nil, nil)
 }
 
-// Thread returns the thread that contains id.
-func (c *Client) Thread(id string) (post.Thread, error) {
-	var out post.Thread
-	err := c.call("GET", "/threads/"+url.PathEscape(id), nil, &out)
+// Get returns a memory and the ones it refers to.
+func (c *Client) Get(id string) (memory.Full, error) {
+	var out memory.Full
+	err := c.call("GET", "/memories/"+url.PathEscape(id), nil, &out)
 	return out, err
 }
 
-// Find returns up to limit threads; an empty query returns the recent ones.
-func (c *Client) Find(query string, limit int) ([]post.Result, error) {
-	var out []post.Result
-	err := c.call("GET", fmt.Sprintf("/threads?limit=%d&q=%s", limit, url.QueryEscape(query)), nil, &out)
+// Find returns up to limit memories; an empty query returns the latest ones.
+func (c *Client) Find(query string, limit int) ([]memory.Memory, error) {
+	var out []memory.Memory
+	err := c.call("GET", fmt.Sprintf("/memories?limit=%d&q=%s", limit, url.QueryEscape(query)), nil, &out)
+	return out, err
+}
+
+// Notices returns what should be seen today without being searched for.
+func (c *Client) Notices() (memory.Notices, error) {
+	var out memory.Notices
+	err := c.call("GET", "/notices", nil, &out)
 	return out, err
 }
 
 // Tags returns the tags in use.
-func (c *Client) Tags() ([]post.Tag, error) {
-	var out []post.Tag
+func (c *Client) Tags() ([]memory.Tag, error) {
+	var out []memory.Tag
 	err := c.call("GET", "/tags", nil, &out)
 	return out, err
 }

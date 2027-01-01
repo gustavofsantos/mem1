@@ -9,14 +9,14 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 func TestHeaderDropsTheOldestViews(t *testing.T) {
 	a := newApp(nil, "")
 	for range 5 {
-		v := newThread(nil, "")
-		v.thread.Posts = []post.Post{{Body: "A title that is far too long for one crumb"}}
+		v := newMemory(nil, "k3f9x2")
+		v.memory.Fact = "A title that is far too long for one crumb"
 		a.stack = append(a.stack, v)
 	}
 	got := ansi.Strip(a.header(76))
@@ -39,7 +39,7 @@ func TestRowsKeepTheSelectionVisible(t *testing.T) {
 	if !strings.Contains(got, "body j") || strings.Count(got, "\n") > 6 {
 		t.Errorf("rendered:\n%s", got)
 	}
-	// An agent writes something new: the same post stays selected.
+	// An agent writes something new: the same memory stays selected.
 	r.set(append([]row{{id: "new"}}, items...))
 	if r.current().id != "j" {
 		t.Errorf("selected %q", r.current().id)
@@ -51,7 +51,7 @@ func TestRowsKeepTheSelectionVisible(t *testing.T) {
 }
 
 func TestRowsFillTheWidth(t *testing.T) {
-	r := row{left: "now", right: "abc123", icon: iconQuote, body: "ação 日本語 #tag " + strings.Repeat("x", 90)}
+	r := row{level: memory.Critical, left: "now", right: "abc123", icon: iconLink, title: "ação", body: "ação 日本語 #tag " + strings.Repeat("x", 90)}
 	for _, line := range r.render(40, newTheme(nil, nil), true, []string{"ação"}) {
 		if w := ansi.StringWidth(line); w != 40 {
 			t.Errorf("width %d: %q", w, ansi.Strip(line))
@@ -68,7 +68,7 @@ func TestFitting(t *testing.T) {
 		{strings.Repeat("é", 281), 560},
 		{strings.Repeat("a", 280), 280},
 	} {
-		if got := fitting(tt.body); got != tt.want {
+		if got := fitting(tt.body, 280); got != tt.want {
 			t.Errorf("fitting(%d bytes) = %d, want %d", len(tt.body), got, tt.want)
 		}
 	}
@@ -100,7 +100,7 @@ func TestDraft(t *testing.T) {
 		}
 	}
 
-	d := open(draft{verb: "edit", id: "k3f9x2", rev: 1, original: "old\n"})
+	d := open(draft{verb: "edit", id: "k3f9x2", revision: 1, original: "old\n"})
 	if d.finished(true) {
 		t.Error("saved an untouched draft")
 	}
@@ -108,15 +108,15 @@ func TestDraft(t *testing.T) {
 		t.Error("kept an untouched draft")
 	}
 
-	d = open(draft{verb: "edit", id: "k3f9x2", rev: 1, original: "old\n"})
+	d = open(draft{verb: "edit", id: "k3f9x2", revision: 1, original: "old\n"})
 	write(d, "new\n")
 	if d.finished(false) {
 		t.Error("saved a draft the editor gave up on")
 	}
 	// It comes back later, still bound to the revision it began from.
-	d = open(draft{verb: "edit", id: "k3f9x2", rev: 2, original: "newer\n"})
-	if d.rev != 1 || d.text() != "new\n" {
-		t.Errorf("rev %d, text %q", d.rev, d.text())
+	d = open(draft{verb: "edit", id: "k3f9x2", revision: 2, original: "newer\n"})
+	if d.revision != 1 || strings.TrimSpace(d.text()) != "new" {
+		t.Errorf("rev %d, text %q", d.revision, d.text())
 	}
 	if d.finished(true) {
 		t.Error("saved a draft that was only looked at")
@@ -124,5 +124,28 @@ func TestDraft(t *testing.T) {
 	write(d, "done\n")
 	if !d.finished(true) {
 		t.Error("did not save a finished draft")
+	}
+}
+
+func TestDraftFields(t *testing.T) {
+	c := memory.Content{Fact: "fact #tag", Details: "why\n\nNote: this stays", Importance: memory.High,
+		Validity: memory.Validity{From: "2027-01-04", RRule: "FREQ=WEEKLY;BYDAY=FR"}}
+	d := draft{path: filepath.Join(t.TempDir(), "draft")}
+	for text, want := range map[string]memory.Content{
+		template(c):   c,
+		"only a fact": {Fact: "only a fact"},
+		"\nfact\n\n\nimportance: critical\nFrom:\nUntil: 2027-02-01\nRRule:\n\n": {Fact: "fact", Importance: memory.Critical,
+			Validity: memory.Validity{Until: "2027-02-01"}},
+	} {
+		if err := os.WriteFile(d.path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		change, err := d.change()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := change.Apply(c); err != nil || got != want {
+			t.Errorf("%q: got %+v, %v", text, got, err)
+		}
 	}
 }

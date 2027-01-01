@@ -2,12 +2,14 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 func open(t *testing.T) *Store {
@@ -20,31 +22,55 @@ func open(t *testing.T) *Store {
 	return s
 }
 
-// add saves text and returns the ids of its posts.
-func add(t *testing.T, s *Store, text string) []string {
+// say makes a change from text and then importance=, from=, until=, rrule=.
+func say(t *testing.T, text string, options ...string) memory.Change {
 	t.Helper()
-	posts, err := s.Add(post.Me, text)
+	fact, details := memory.Split(text)
+	ch := memory.Change{Fact: &fact, Details: &details}
+	for _, o := range options {
+		name, value, _ := strings.Cut(o, "=")
+		switch name {
+		case "importance":
+			level, err := memory.ParseImportance(value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch.Importance = &level
+		case "from":
+			ch.From = &value
+		case "until":
+			ch.Until = &value
+		case "rrule":
+			ch.RRule = &value
+		}
+	}
+	return ch
+}
+
+func add(t *testing.T, s *Store, text string, options ...string) string {
+	t.Helper()
+	m, err := s.Add(memory.Me, say(t, text, options...))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return m.ID
+}
+
+func ids(memories []memory.Memory) []string {
 	var ids []string
-	for _, p := range posts {
-		ids = append(ids, p.ID)
+	for _, m := range memories {
+		ids = append(ids, m.ID)
 	}
 	return ids
 }
 
-func bodies(t *testing.T, s *Store, id string) []string {
+func find(t *testing.T, s *Store, query string) []string {
 	t.Helper()
-	thread, err := s.Thread(id)
+	found, err := s.Find(query, 10)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("find %q: %v", query, err)
 	}
-	var got []string
-	for _, p := range thread.Posts {
-		got = append(got, p.Body)
-	}
-	return got
+	return ids(found)
 }
 
 func equal(t *testing.T, got, want any) {
@@ -54,199 +80,225 @@ func equal(t *testing.T, got, want any) {
 	}
 }
 
-func TestReplyAppendsToTheThreadOfAnyPost(t *testing.T) {
-	s := open(t)
-	ids := add(t, s, "one\n---\ntwo")
-	for i, text := range []string{"three", "four"} {
-		if _, err := s.Reply(ids[i], post.Me, text); err != nil {
-			t.Fatal(err)
-		}
-	}
-	equal(t, bodies(t, s, ids[1]), []string{"one", "two", "three", "four"})
-}
+// in returns the date some days from today.
+func in(days int) string { return memory.AddDays(memory.Today(), days) }
 
 func TestUnknownID(t *testing.T) {
 	s := open(t)
-	_, thread := s.Thread("zzzzzz")
-	_, reply := s.Reply("zzzzzz", post.Me, "hi")
-	_, edit := s.Edit("zzzzzz", post.Me, "hi", 0)
-	for name, err := range map[string]error{
-		"thread": thread, "reply": reply, "edit": edit, "delete": s.Delete("zzzzzz"), "restore": s.Restore("zzzzzz"),
-	} {
+	_, get := s.Get("zzzzzz")
+	_, edit := s.Edit("zzzzzz", memory.Me, say(t, "hi"), 0)
+	for name, err := range map[string]error{"get": get, "edit": edit, "delete": s.Delete("zzzzzz"), "restore": s.Restore("zzzzzz")} {
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
 
-func TestEdit(t *testing.T) {
+func TestEditAddsARevision(t *testing.T) {
 	s := open(t)
-	id := add(t, s, "the cap is 30 s #retry")[0]
-	p, err := s.Edit(id, "claude-code", "the limit is 60 s #gateway", 1)
+	id := add(t, s, "the cap is 30 s #retry")
+	m, err := s.Edit(id, "claude-code", say(t, "the limit is 60 s #gateway", "importance=high", "rrule=FREQ=WEEKLY;BYDAY=FR"), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	equal(t, p.Rev, 2)
-	equal(t, p.Author, "claude-code")
+	equal(t, m.Revision, 2)
+	full, err := s.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, full.Memory, m)
 
-	// The index follows the new text.
+	// The index follows the latest revision.
 	for query, want := range map[string]int{"cap": 0, "#retry": 0, "limit": 1, "#gateway": 1} {
-		got, err := s.Find(query, 10)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(got) != want {
-			t.Errorf("find %q: %d results, want %d", query, len(got), want)
-		}
+		equal(t, len(find(t, s, query)), want)
 	}
 
 	var conflict *ConflictError
-	if _, err := s.Edit(id, post.Me, "stale", 1); !errors.As(err, &conflict) || conflict.Current.Rev != 2 {
+	if _, err := s.Edit(id, memory.Me, say(t, "stale"), 1); !errors.As(err, &conflict) || conflict.Current.Revision != 2 {
 		t.Errorf("stale edit: %v", err)
 	}
-	if _, err := s.Edit(id, post.Me, "a\n---\nb", 0); err == nil {
-		t.Error("edit accepted two posts")
+	if m, err := s.Edit(id, memory.Me, say(t, m.Text()), 2); err != nil || m.Revision != 2 {
+		t.Errorf("same text: revision %d, %v", m.Revision, err)
 	}
-	var old string
-	if err := s.db.QueryRow("SELECT body FROM revisions").Scan(&old); err != nil {
+	var first string
+	if err := s.db.QueryRow("SELECT fact FROM revisions WHERE revision = 1").Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, old, "the cap is 30 s #retry")
+	equal(t, first, "the cap is 30 s #retry")
+	if _, err := s.db.Exec("UPDATE revisions SET fact = 'x'"); err == nil {
+		t.Error("a revision was changed")
+	}
 }
 
-func TestQuotes(t *testing.T) {
+func TestReferences(t *testing.T) {
 	s := open(t)
-	src := add(t, s, "root\n---\nsecond")
-	doc := add(t, s, "all ![["+src[0]+"]]\n---\none ![["+src[1]+"]]\n---\nlink [["+src[0]+"]]")
-	thread, err := s.Thread(doc[0])
-	if err != nil {
+	a := add(t, s, "a")
+	b := add(t, s, "b, see [["+a+"]]")
+	if _, err := s.Edit(a, memory.Me, say(t, "a, revised"), 0); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, len(thread.Quoted[src[0]]), 2) // the first post stands for its thread
-	equal(t, len(thread.Quoted[src[1]]), 1)
-
-	if _, err := s.Add(post.Me, "ok\n---\n[[zzzzzz]]"); err == nil {
+	full, err := s.Get(b)
+	if err != nil || len(full.Refs) != 1 || full.Refs[0].Fact != "a, revised" {
+		t.Errorf("%+v, %v", full, err)
+	}
+	if _, err := s.Add(memory.Me, say(t, "c\n\n[[zzzzzz]]")); err == nil {
 		t.Error("accepted a reference to nothing")
 	}
-	recent, _ := s.Find("", 10)
-	equal(t, len(recent), 2) // the failed write left nothing behind
+	equal(t, find(t, s, ""), []string{a, b}) // and left nothing behind; a was revised last
 
-	if err := s.Delete(src[0]); err == nil || !strings.Contains(err.Error(), doc[1]) {
-		t.Errorf("deleted a quoted thread: %v", err)
-	}
-	if err := s.Delete(doc[0]); err != nil {
+	if err := s.Delete(a); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Delete(src[0]); err != nil {
-		t.Errorf("quotes from deleted posts still count: %v", err)
+	if full, err := s.Get(b); err != nil || !full.Refs[0].Deleted {
+		t.Errorf("%+v, %v", full, err)
+	}
+	if _, err := s.Edit(b, memory.Me, say(t, "b still refers to [["+a+"]]"), 0); err != nil {
+		t.Error(err)
 	}
 }
 
 func TestDeleteAndRestore(t *testing.T) {
 	s := open(t)
-	ids := add(t, s, "one #a\n---\ntwo\n---\nthree")
-	if err := s.Delete(ids[1]); err != nil {
+	id := add(t, s, "one #a", "importance=critical", "from="+in(0))
+	if err := s.Delete(id); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, bodies(t, s, ids[0]), []string{"one #a", "three"})
-	if _, err := s.Reply(ids[0], post.Me, "four"); err != nil {
-		t.Fatal(err)
-	}
-	// Make sure the two deletions carry different times.
-	if _, err := s.db.Exec("UPDATE posts SET deleted_at = 1 WHERE deleted_at IS NOT NULL"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Delete(ids[0]); err != nil {
-		t.Fatal(err)
-	}
-	found, _ := s.Find("three", 10)
 	tags, _ := s.Tags()
-	equal(t, len(found)+len(tags), 0)
-	if err := s.Restore(ids[0]); err != nil {
+	notices, _ := s.Notices()
+	equal(t, len(find(t, s, "one"))+len(tags)+len(notices.Critical), 0)
+	if err := s.Restore(id); err != nil {
 		t.Fatal(err)
 	}
-	equal(t, bodies(t, s, ids[0]), []string{"one #a", "three", "four"})
-	if err := s.Restore(ids[1]); err != nil {
+	equal(t, find(t, s, "#a"), []string{id})
+}
+
+func TestNotices(t *testing.T) {
+	s := open(t)
+	monthDay := func(days int) string { return "rrule=FREQ=MONTHLY;BYMONTHDAY=" + in(days)[8:] }
+	freeze := add(t, s, "code freeze", "importance=critical", "from="+in(-3), "until="+in(3))
+	always := add(t, s, "always", "importance=critical")
+	soonCritical := add(t, s, "soon", "importance=critical", "from="+in(7))
+	today := add(t, s, "birthday", "rrule=FREQ=YEARLY;BYMONTH="+in(0)[5:7]+";BYMONTHDAY="+in(0)[8:])
+	high := add(t, s, "no deploys", "importance=high", monthDay(3))
+	lastDay := add(t, s, "ends", "until="+in(2))
+	add(t, s, "far", "from="+in(8))
+	add(t, s, "over", "importance=critical", "until="+in(-1))
+	add(t, s, "began, no end", "from="+in(-1))
+	add(t, s, "plain")
+	got, err := s.Notices()
+	if err != nil {
 		t.Fatal(err)
 	}
-	equal(t, bodies(t, s, ids[0]), []string{"one #a", "two", "three", "four"})
+	equal(t, ids(got.Critical), []string{always, freeze})
+	equal(t, ids(got.Dates), []string{soonCritical, high, lastDay, today})
+
+	// A year later the recurring ones still come up.
+	if got, err = s.notices(memory.AddDays(in(0), 365*3)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(ids(got.Dates), high) && !slices.Contains(ids(got.Dates), today) {
+		t.Errorf("nothing recurs: %v", ids(got.Dates))
+	}
+	equal(t, ids(got.Critical), []string{soonCritical, always})
+}
+
+func TestTooManyCritical(t *testing.T) {
+	s := open(t)
+	var first string
+	for i := range memory.MaxCritical {
+		id := add(t, s, fmt.Sprintf("rule %d", i), "importance=critical", "from="+in(5), "until="+in(10))
+		if i == 0 {
+			first = id
+		}
+	}
+	for _, change := range []memory.Change{
+		say(t, "always", "importance=critical"),
+		say(t, "every day", "importance=critical", "rrule=FREQ=DAILY"),
+		say(t, "overlaps", "importance=critical", "from="+in(10), "until="+in(20)),
+	} {
+		if _, err := s.Add(memory.Me, change); err == nil || !strings.Contains(err.Error(), first+" · rule 0") {
+			t.Errorf("%s: err = %v", *change.Fact, err)
+		}
+	}
+	add(t, s, "after the others", "importance=critical", "from="+in(11))
+	add(t, s, "before the others", "importance=critical", "until="+in(4))
+	if _, err := s.Edit(first, memory.Me, say(t, "rule 0, revised"), 0); err != nil {
+		t.Errorf("editing one of them: %v", err)
+	}
 }
 
 func TestTags(t *testing.T) {
 	s := open(t)
-	add(t, s, "a #checkout/charge\n---\nb #checkout/refund")
+	add(t, s, "a #checkout/charge\n\nb #checkout/refund")
 	add(t, s, "c #checkout-old #infra")
 	got, err := s.Tags()
 	if err != nil {
 		t.Fatal(err)
 	}
-	equal(t, got, []post.Tag{{Name: "checkout", Threads: 1}, {Name: "checkout/charge", Threads: 1},
-		{Name: "checkout/refund", Threads: 1}, {Name: "checkout-old", Threads: 1}, {Name: "infra", Threads: 1}})
+	equal(t, got, []memory.Tag{{Name: "checkout", Memories: 1}, {Name: "checkout/charge", Memories: 1},
+		{Name: "checkout/refund", Memories: 1}, {Name: "checkout-old", Memories: 1}, {Name: "infra", Memories: 1}})
 }
 
 func TestFind(t *testing.T) {
 	s := open(t)
-	daemon := add(t, s, "The daemon owns the database #mem1\n---\nWhy: migrações in one place #decisão")[0]
-	deploy := add(t, s, "Deploys stop on Friday #infra/deploy")[0]
+	daemon := add(t, s, "The daemon owns the database #mem1\n\nWhy: migrações in one place #decisão")
+	deploy := add(t, s, "Deploys stop on Friday #infra/deploy\n\nThe daemon restarts too.")
+	rule := add(t, s, "Ask before a restart #rules\n\nEven of a daemon.", "importance=high")
+	add(t, s, "The daemon was down", "importance=critical", "until="+in(-1))
+	over := find(t, s, "down")[0]
 
 	tests := []struct {
 		name, query string
 		want        []string
 	}{
-		{"recent first", "", []string{deploy, daemon}},
+		{"latest first", "", []string{over, rule, deploy, daemon}},
+		{"important, then the fact, then details", "#rules #mem1 daemon", nil},
 		{"accents are optional", "migracoes", []string{daemon}},
 		{"prefix", "deploy", []string{deploy}},
 		{"any word", "what happens on friday", []string{deploy}},
 		{"parent tag", "#INFRA", []string{deploy}},
 		{"subtag", "#infra/deploy", []string{deploy}},
 		{"part of a tag", "#infra/dep", nil},
-		{"tag in another post of the thread", "#decisao daemon", []string{daemon}},
+		{"tag and word", "#decisao daemon", []string{daemon}},
 		{"all tags must match", "#mem1 #infra", nil},
-		{"tag filters words", "#infra daemon", nil},
 		{"FTS syntax is plain text", `NEAR( "x AND body:* -`, nil},
 		{"punctuation only", "--- ****", nil},
 		{"nothing", "missing", nil},
 	}
+	got := find(t, s, "daemon")
+	equal(t, []string{got[0], got[len(got)-1]}, []string{rule, deploy}) // high first, details last, ended is normal
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			results, err := s.Find(tt.query, 10)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var got []string
-			for _, r := range results {
-				got = append(got, r.Root.ID)
-			}
-			equal(t, got, tt.want)
-		})
-	}
-
-	got, _ := s.Find("migrações", 10)
-	if got[0].Posts != 2 || got[0].Match == nil || got[0].Match.Pos != 2 {
-		t.Errorf("match = %+v", got[0])
+		t.Run(tt.name, func(t *testing.T) { equal(t, find(t, s, tt.query), tt.want) })
 	}
 }
 
-func TestReopenKeepsDataAndRefusesNewerSchema(t *testing.T) {
+func TestReopenKeepsDataAndRefusesOtherSchemas(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mem1.db")
 	s, err := Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := add(t, s, "kept")[0]
+	id := add(t, s, "kept")
+	s.Close()
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	equal(t, find(t, s, ""), []string{id})
 	s.Close()
 
-	s, err = Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	equal(t, bodies(t, s, id), []string{"kept"})
-	if _, err := s.db.Exec("PRAGMA user_version = 99"); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	if s, err := Open(path); err == nil {
+	for _, version := range []int{1, schemaVersion + 1} {
+		path := filepath.Join(t.TempDir(), "mem1.db")
+		s, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.db.Exec(fmt.Sprintf("PRAGMA user_version = %d", version)); err != nil {
+			t.Fatal(err)
+		}
 		s.Close()
-		t.Error("opened a database from a newer version")
+		if s, err := Open(path); err == nil {
+			s.Close()
+			t.Errorf("opened version %d", version)
+		}
 	}
 }

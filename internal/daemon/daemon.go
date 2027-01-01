@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"github.com/gustavofsantos/mem1/internal/api"
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 	"github.com/gustavofsantos/mem1/internal/store"
 )
 
@@ -167,34 +167,32 @@ func (d *daemon) handler() http.Handler {
 	}
 
 	read("GET /health", func(*http.Request) (any, error) { return api.Health{Build: d.build}, nil })
-	read("GET /threads", func(r *http.Request) (any, error) {
+	read("GET /memories", func(r *http.Request) (any, error) {
 		limit, err := strconv.Atoi(r.URL.Query().Get("limit"))
 		if err != nil || limit < 1 {
-			return nil, post.Errorf("limit must be a positive number")
+			return nil, memory.Errorf("limit must be a positive number")
 		}
 		return d.store.Find(r.URL.Query().Get("q"), limit)
 	})
-	read("GET /threads/{id}", func(r *http.Request) (any, error) { return d.store.Thread(r.PathValue("id")) })
+	read("GET /memories/{id}", func(r *http.Request) (any, error) { return d.store.Get(r.PathValue("id")) })
+	read("GET /notices", func(*http.Request) (any, error) { return d.store.Notices() })
 	read("GET /tags", func(*http.Request) (any, error) { return d.store.Tags() })
-	write("POST /posts", func(r *http.Request) (any, error) {
+	write("POST /memories", func(r *http.Request) (any, error) {
 		in, err := decode(r)
 		if err != nil {
 			return nil, err
 		}
-		if in.ReplyTo != "" {
-			return d.store.Reply(in.ReplyTo, in.Author, in.Text)
-		}
-		return d.store.Add(in.Author, in.Text)
+		return d.store.Add(in.Author, in.Change)
 	})
-	write("PUT /posts/{id}", func(r *http.Request) (any, error) {
+	write("PUT /memories/{id}", func(r *http.Request) (any, error) {
 		in, err := decode(r)
 		if err != nil {
 			return nil, err
 		}
-		return d.store.Edit(r.PathValue("id"), in.Author, in.Text, in.Rev)
+		return d.store.Edit(r.PathValue("id"), in.Author, in.Change, in.Revision)
 	})
-	write("DELETE /posts/{id}", func(r *http.Request) (any, error) { return nil, d.store.Delete(r.PathValue("id")) })
-	write("POST /posts/{id}/restore", func(r *http.Request) (any, error) { return nil, d.store.Restore(r.PathValue("id")) })
+	write("DELETE /memories/{id}", func(r *http.Request) (any, error) { return nil, d.store.Delete(r.PathValue("id")) })
+	write("POST /memories/{id}/restore", func(r *http.Request) (any, error) { return nil, d.store.Restore(r.PathValue("id")) })
 	read("POST /shutdown", func(*http.Request) (any, error) {
 		d.stopOnce.Do(func() { close(d.stop) })
 		return nil, nil
@@ -249,8 +247,10 @@ func (d *daemon) changed() {
 
 func decode(r *http.Request) (api.Write, error) {
 	var in api.Write
-	if err := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody)).Decode(&in); err != nil {
-		return in, post.Errorf("bad request: %v", err)
+	body := json.NewDecoder(http.MaxBytesReader(nil, r.Body, maxBody))
+	body.DisallowUnknownFields()
+	if err := body.Decode(&in); err != nil {
+		return in, memory.Errorf("bad request: %v", err)
 	}
 	return in, nil
 }
@@ -260,7 +260,7 @@ func respond(w http.ResponseWriter, r *http.Request, h func(*http.Request) (any,
 	status := http.StatusOK
 	if err != nil {
 		out := api.Error{Message: err.Error()}
-		var rule *post.Error
+		var rule *memory.Error
 		var conflict *store.ConflictError
 		switch {
 		case errors.As(err, &rule):

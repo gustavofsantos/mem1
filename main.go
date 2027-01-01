@@ -1,4 +1,4 @@
-// mem1 is a local memory of short posts, shared by you and your agents.
+// mem1 is a local memory shared by you and your agents.
 package main
 
 import (

@@ -1,0 +1,135 @@
+package memory
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestSplit(t *testing.T) {
+	for in, want := range map[string][2]string{
+		"  hi\n":                              {"hi", ""},
+		"\none\r\ntwo\n\n\nwhy\n\n- a\n  b\n": {"one two", "why\n\n- a\n  b"},
+		"fact\n\n  indented":                  {"fact", "  indented"},
+		" \n":                                 {"", ""},
+	} {
+		if fact, details := Split(in); fact != want[0] || details != want[1] {
+			t.Errorf("%q: got %q, %q", in, fact, details)
+		}
+	}
+}
+
+func TestApply(t *testing.T) {
+	p := func(s string) *string { return &s }
+	old := Content{Fact: "old", Details: "why", Importance: High, Validity: Validity{From: "2027-01-04"}}
+	full := strings.Repeat("é", MaxFact)
+	critical := Critical
+	tests := []struct {
+		name string
+		ch   Change
+		want Content
+		err  string
+	}{
+		{"keeps what is not given", Change{Fact: p("new")}, Content{"new", "why", High, old.Validity}, ""},
+		{"options only", Change{Importance: &critical, From: p(""), RRule: p("rrule:freq=weekly;byday=fr")},
+			Content{"old", "why", Critical, Validity{RRule: "FREQ=WEEKLY;BYDAY=FR"}}, ""},
+		{"limit counts characters, not bytes", Change{Fact: &full}, Content{full, "why", High, old.Validity}, ""},
+		{"decomposed accents count once", Change{Fact: p(strings.Repeat("e\u0301", MaxFact))}, Content{full, "why", High, old.Validity}, ""},
+		{"long fact", Change{Fact: p(full + "x")}, Content{}, "the fact has 141 characters"},
+		{"long details", Change{Details: p(strings.Repeat("x", 601))}, Content{}, "the details have 601 characters"},
+		{"empty", Change{Fact: p(" ")}, Content{}, "fact is missing"},
+		{"escape sequence", Change{Details: p("\x1b[2J")}, Content{}, "U+001B"},
+		{"invalid utf-8", Change{Fact: p("\xff")}, Content{}, "UTF-8"},
+		{"until before from", Change{Until: p("2027-01-03")}, Content{}, "is before from"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.ch.Apply(old)
+			if tt.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.err) {
+					t.Fatalf("err = %v, want %q", err, tt.err)
+				}
+				return
+			}
+			if err != nil || got != tt.want {
+				t.Fatalf("got %+v, %v; want %+v", got, err, tt.want)
+			}
+			b, _ := json.Marshal(Memory{Content: got})
+			var back Memory
+			if err := json.Unmarshal(b, &back); err != nil || back.Content != got {
+				t.Errorf("JSON %s became %+v, %v", b, back, err)
+			}
+		})
+	}
+}
+
+func TestLabel(t *testing.T) {
+	period := func(from, until string) Validity { return Validity{From: from, Until: until} }
+	rule := func(r string) Validity { return Validity{RRule: r} }
+	range20 := rule("FREQ=MONTHLY;BYMONTHDAY=20,21,22,23,24,25,26,27,28,29,30,31")
+	tests := []struct {
+		v            Validity
+		today, label string
+	}{
+		{Validity{}, "2027-01-01", ""},
+		{period("2027-01-04", "2027-01-15"), "2027-01-01", "from Jan 4"},
+		{period("2027-01-04", "2027-01-15"), "2027-01-03", "tomorrow"},
+		{period("2027-01-04", "2027-01-15"), "2027-01-04", "until Jan 15"},
+		{period("2027-01-04", "2027-01-15"), "2027-01-15", "today"},
+		{period("2027-01-04", "2027-01-15"), "2027-01-16", "ended Jan 15"},
+		{period("2027-01-04", ""), "2030-01-01", "in effect"},
+		{period("", "2028-01-15"), "2027-01-01", "until 2028-01-15"},
+		{rule("FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=7"), "2027-04-07", "today"},
+		{rule("FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=7"), "2027-04-08", "on 2028-04-07"},
+		{rule("FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29"), "2028-03-01", "on 2032-02-29"},
+		{rule("FREQ=MONTHLY;BYMONTHDAY=12"), "2027-01-11", "tomorrow"},
+		{rule("FREQ=MONTHLY;BYMONTHDAY=-1"), "2028-02-01", "on Feb 29"},
+		{range20, "2027-02-20", "until Feb 28"},
+		{range20, "2027-02-28", "today"},
+		{range20, "2027-03-01", "from Mar 20"},
+		{rule("FREQ=WEEKLY;BYDAY=SA,SU,MO"), "2027-01-03", "until Jan 4"},
+		{rule("FREQ=DAILY"), "2027-01-03", "in effect"},
+		{Validity{"2027-01-08", "", "FREQ=WEEKLY;INTERVAL=2"}, "2027-01-09", "on Jan 22"},
+		{Validity{"2027-01-08", "2027-01-20", "FREQ=WEEKLY;BYDAY=FR"}, "2027-01-16", "ended"},
+	}
+	for _, tt := range tests {
+		if got := tt.v.Label(tt.today); got != tt.label {
+			t.Errorf("%+v on %s: %q, want %q", tt.v, tt.today, got, tt.label)
+		}
+	}
+}
+
+func TestBadValidity(t *testing.T) {
+	for _, v := range []Validity{
+		{From: "soon"}, {From: "2027-02-30"}, {Until: "2027-1-4"},
+		{RRule: "monthly 12"}, {RRule: "FREQ=SOMETIMES"}, {RRule: "FREQ=MONTHLY;BYMONTHDAY=40"}, {RRule: "BYMONTHDAY=4"},
+		{RRule: "FREQ=HOURLY"}, {RRule: "FREQ=DAILY;BYHOUR=3"}, {RRule: "FREQ=DAILY;COUNT=3"}, {RRule: "FREQ=DAILY;UNTIL=20270101"},
+		{RRule: "FREQ=MONTHLY"}, {RRule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR"},
+		{RRule: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"}, {RRule: "DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY"},
+	} {
+		if got, err := v.check(); err == nil {
+			t.Errorf("%+v was accepted as %+v", v, got)
+		}
+	}
+}
+
+func TestLenCountsURLsAs23(t *testing.T) {
+	if n := Len("see https://example.com/" + strings.Repeat("a", 500)); n != 4+23 {
+		t.Fatalf("got %d", n)
+	}
+}
+
+func TestTags(t *testing.T) {
+	got := Tags("#Decisão on (#mem1-v2) #decisao issue #42 `#include` https://x.dev/#frag a#b #checkout/Charge/ #c")
+	if want := []string{"decisao", "mem1-v2", "checkout/charge", "c"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+func TestRefs(t *testing.T) {
+	got := Refs("see [[k3f9x2]], [[p7m1qa]] and [[k3f9x2]], not [[nope]] or [[ -f x ]]")
+	if want := []string{"k3f9x2", "p7m1qa"}; !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+}
