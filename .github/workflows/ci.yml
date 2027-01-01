@@ -25,6 +25,7 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test ./...
+      - run: make vuln
       - run: GOOS=windows go build -o /dev/null ./cmd/m1
 
   # What passed and is in main becomes a nightly; a version tag, a draft release.

@@ -1,7 +1,8 @@
 SEEDS ?= 40
 FUZZTIME ?= 1m
+GOVULNCHECK = golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
-.PHONY: help install try drive check stress fuzz dist
+.PHONY: help install try drive check vuln stress fuzz dist
 
 help: ## list these commands
 	@awk -F ':.*## ' '/^[a-z]+:.*## / { printf "make %-9s %s\n", $$1, $$2 }' Makefile
@@ -16,11 +17,14 @@ drive: ## use the interface from a script, on throwaway data: make drive < scrip
 	@dir=$$(mktemp -d) && go build -o $$dir/m1 ./cmd/m1 && \
 		MEM1_DIR=$$dir go run ./internal/screen/drive $$dir/m1
 
-check: ## what CI checks: format, vet, tests and the Windows build
+check: vuln ## what CI checks: format, vet, tests, vulnerabilities and the Windows build
 	@files=$$(gofmt -l .) && test -z "$$files" || { echo "run gofmt -w on: $$files"; exit 1; }
 	go vet ./...
 	go test ./...
 	GOOS=windows go build -o /dev/null ./cmd/m1
+
+vuln: ## known vulnerabilities in the code that m1 calls; needs the network
+	go run $(GOVULNCHECK) ./...
 
 stress: ## random sessions in the interface (SEEDS=40)
 	go test ./cmd/m1 -run Stress -seeds $(SEEDS)
