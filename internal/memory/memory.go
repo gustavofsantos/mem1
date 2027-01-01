@@ -22,8 +22,12 @@ const (
 	// MaxCritical is how many critical memories may apply on the same day.
 	// With more, none of them would stand out.
 	MaxCritical = 5
-	// urlChars is what any URL costs, however long it is.
+	// MaxQuery is the size limit of a search, in characters.
+	MaxQuery = 1000
+	// urlChars is what a URL costs, up to maxURL characters. A longer one
+	// costs all of them, since every search that finds it prints it.
 	urlChars = 23
+	maxURL   = 2000
 )
 
 // Me is the author of what a person writes.
@@ -128,25 +132,24 @@ var (
 
 // Apply returns c with the change made, or the rule that it breaks.
 func (ch Change) Apply(c Content) (Content, error) {
+	if err := ch.CheckText(); err != nil {
+		return c, err
+	}
 	for _, f := range []struct {
 		from *string
 		to   *string
 	}{{ch.Fact, &c.Fact}, {ch.Details, &c.Details}, {ch.From, &c.From}, {ch.Until, &c.Until}, {ch.RRule, &c.RRule}} {
-		if f.from == nil {
-			continue
+		if f.from != nil {
+			*f.to = clean(*f.from)
 		}
-		text, err := clean(*f.from)
-		if err != nil {
-			return c, err
-		}
-		*f.to = text
 	}
 	if ch.Importance != nil {
 		c.Importance = *ch.Importance
 	}
 	c.Fact = strings.Join(strings.Fields(c.Fact), " ")
-	if c.Fact == "" {
-		return c, Errorf("the fact is missing: the first paragraph says it in one sentence")
+	// A fact of only zero-width characters would be an empty line in a search.
+	if !strings.ContainsFunc(c.Fact, func(r rune) bool { return r != ' ' && unicode.IsPrint(r) }) {
+		return c, Errorf("the fact is missing: the first paragraph says it in one sentence. Nothing was saved.")
 	}
 	var long []string
 	if n := Len(c.Fact); n > MaxFact {
@@ -163,18 +166,59 @@ func (ch Change) Apply(c Content) (Content, error) {
 	return c, err
 }
 
-func clean(text string) (string, error) {
-	if !utf8.ValidString(text) {
-		return "", Errorf("the text is not valid UTF-8")
-	}
-	text = strings.ReplaceAll(norm.NFC.String(text), "\r\n", "\n")
-	for _, r := range text {
-		// Escape sequences would run in the terminal of whoever reads this.
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return "", Errorf("the text has the control character %U; remove it", r)
+// CheckText refuses text that cannot be stored or shown as it was written. The
+// client calls it too, because JSON would replace invalid UTF-8 silently.
+func (ch Change) CheckText() error {
+	for _, f := range []struct {
+		name string
+		text *string
+	}{{"the fact", ch.Fact}, {"the details", ch.Details}, {"from", ch.From}, {"until", ch.Until}, {"rrule", ch.RRule}} {
+		if f.text == nil {
+			continue
+		}
+		if err := checkText(f.name, *f.text); err != nil {
+			return Errorf("%v. Nothing was saved.", err)
 		}
 	}
-	return strings.TrimRight(strings.Trim(text, "\n"), " \t\n"), nil
+	return nil
+}
+
+// CheckQuery refuses a search that cannot be run as it was written.
+func CheckQuery(query string) error {
+	if !utf8.ValidString(query) {
+		return Errorf("the search is not valid UTF-8")
+	}
+	if n := utf8.RuneCountInString(query); n > MaxQuery {
+		return Errorf("the search has %d characters; the limit is %d. Use a few words or a #tag.", n, MaxQuery)
+	}
+	return nil
+}
+
+func checkText(name, text string) error {
+	for i, r := range text {
+		if _, size := utf8.DecodeRuneInString(text[i:]); r == utf8.RuneError && size == 1 {
+			return fmt.Errorf("the byte 0x%X in %s, %s, is not valid UTF-8", text[i], name, place(text[:i]))
+		}
+		// Escape sequences would run in the terminal of whoever reads this.
+		if unicode.IsControl(r) && r != '\n' && r != '\t' && !strings.HasPrefix(text[i:], "\r\n") {
+			return fmt.Errorf("remove the control character %U from %s, %s", r, name, place(text[:i]))
+		}
+	}
+	return nil
+}
+
+// place says where something is by the characters before it, which are valid.
+func place(before string) string {
+	if before == "" {
+		return "at the start"
+	}
+	runes := []rune(before)
+	return fmt.Sprintf("after %q", string(runes[max(0, len(runes)-20):]))
+}
+
+func clean(text string) string {
+	text = strings.ReplaceAll(norm.NFC.String(text), "\r\n", "\n")
+	return strings.TrimRight(strings.Trim(text, "\n"), " \t\n")
 }
 
 // Split separates the first paragraph of text, the fact, from the details.
@@ -202,8 +246,13 @@ func (c Content) Text() string { return strings.TrimSpace(c.Fact + "\n\n" + c.De
 
 // Len counts characters the way the limits do.
 func Len(text string) int {
-	urls := urlRE.FindAllString(text, -1)
-	return utf8.RuneCountInString(urlRE.ReplaceAllString(text, "")) + urlChars*len(urls)
+	n := utf8.RuneCountInString(text)
+	for _, url := range urlRE.FindAllString(text, -1) {
+		if size := utf8.RuneCountInString(url); size <= maxURL {
+			n += urlChars - size
+		}
+	}
+	return n
 }
 
 // Tags returns the distinct normalized tags in text, in order of appearance.

@@ -2,11 +2,16 @@ package main
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -143,7 +148,30 @@ func TestErrorsTeach(t *testing.T) {
 	m := setup(t)
 	m.fails("m1 add <<'EOF'", "", "add", "some text")
 	m.fails("m1 edit k3f9x2 <<'EOF'", "", "edit", "k3f9x2", "some text")
-	m.fails("fact is missing", "", "add")
+	m.fails("stdin is empty", "", "add")
+	m.fails("fact is missing", "\u200b", "add")
+	m.fails("the byte 0xFF in the fact, after \"caf\", is not valid UTF-8", "caf\xff", "add")
+	m.fails("remove the control character U+001B from the details, after \"red \"", "x\n\nred \x1b[31m", "add")
+	m.fails("more than 256 KiB", strings.Repeat("x", 300<<10), "add")
+	m.fails("--from needs a value", "x", "add", "--from", "--until", "2027-01-15")
+	m.fails("edit has no option \"--priority\"", "x", "edit", "k3f9x2", "--priority=1")
+	m.fails("edit takes one id", "x", "edit", "--importance", "high")
+	m.fails("nothing to change", "", "edit", "k3f9x2")
+	for _, id := range []string{"", ".", "..", "/", "--id", "a/b", "k3f9x2]]x"} {
+		m.fails("is not an id", "", "show", id)
+		m.fails("is not an id", "", "delete", id)
+	}
+	m.fails("find has no options", "", "find", "retry", "--from", "2027-01-15")
+	m.fails("not valid UTF-8", "", "find", "\xff")
+	m.fails("the search has 1001 characters; the limit is 1000", "", "find", strings.Repeat("x", 1001))
+	m.ok("", "find", strings.Repeat("#a ", 333))
+
+	id := m.ok("short lived", "add")
+	contains(t, m.ok("", "show", " "+id+"."), "short lived")
+	m.ok("", "delete", id)
+	for _, verb := range []string{"show", "edit", "delete"} {
+		m.fails("the memory "+id+" was deleted", "x", verb, id)
+	}
 	m.fails("the fact has 141 characters", strings.Repeat("x", 141), "add")
 	m.fails("m1 find", "", "show", "zzzzzz")
 	m.fails("m1 guide", "", "list")
@@ -218,8 +246,87 @@ func TestLongPath(t *testing.T) {
 
 func TestCannotStart(t *testing.T) {
 	m := setup(t)
-	if err := os.WriteFile(filepath.Join(m.dir, "mem1.db"), bytes.Repeat([]byte("not a database"), 100), 0o600); err != nil {
+	db := filepath.Join(m.dir, "mem1.db")
+	if err := os.WriteFile(db, bytes.Repeat([]byte("not a database"), 100), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	m.fails("the daemon did not start", "", "find")
+	m.fails("the daemon did not start: "+db+" is damaged or is not a database", "", "find")
+
+	// The reason of an earlier failure does not show up in a later one.
+	if err := errors.Join(os.Remove(db), os.Mkdir(db, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := m.exec("", "find")
+	if !strings.Contains(out, "is a directory") || strings.Contains(out, "damaged") {
+		t.Errorf("got:\n%s", out)
+	}
+
+	m.dir = filepath.Join(db, "file")
+	if err := os.WriteFile(m.dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.fails("m1 keeps the memories in "+m.dir+" and must be able to write there", "", "find")
+}
+
+// A daemon that is killed while many write loses nothing that it confirmed,
+// and who got no answer is told that the memory may be there.
+func TestKilledWhileWriting(t *testing.T) {
+	m := setup(t)
+	m.ok("first #kill", "add")
+	var wg sync.WaitGroup
+	var saved, unknown atomic.Int64
+	saved.Add(1)
+	for range 4 {
+		wg.Go(func() {
+			for range 15 {
+				switch out, err := m.exec("again #kill", "add"); {
+				case err == nil:
+					saved.Add(1)
+				case strings.Contains(out, "may have been saved or not"):
+					unknown.Add(1)
+				default:
+					t.Errorf("%v: %s", err, out)
+				}
+			}
+		})
+	}
+	started := regexp.MustCompile(`started pid=(\d+)`)
+	for range 5 {
+		time.Sleep(30 * time.Millisecond)
+		log, _ := os.ReadFile(filepath.Join(m.dir, "daemon.log"))
+		if all := started.FindAllSubmatch(log, -1); len(all) > 0 {
+			pid, _ := strconv.Atoi(string(all[len(all)-1][1]))
+			if p, err := os.FindProcess(pid); err == nil {
+				p.Kill()
+			}
+		}
+	}
+	wg.Wait()
+	var found int64
+	if _, err := fmt.Sscanf(m.ok("", "find", "#"), "TAGS\n#kill %d", &found); err != nil {
+		t.Fatal(err)
+	}
+	if found < saved.Load() || found > saved.Load()+unknown.Load() {
+		t.Errorf("%d memories; %d were confirmed and %d unknown", found, saved.Load(), unknown.Load())
+	}
+}
+
+// Without the id, an agent would save the same memory again.
+func TestOutputFails(t *testing.T) {
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip("this system has no /dev/full")
+	}
+	defer full.Close()
+	m := setup(t)
+	for want, args := range map[string][]string{"was saved, but printing the id failed": {"add"}, "could not print the output": {"find"}} {
+		cmd := exec.Command(os.Args[0], args...)
+		cmd.Env = []string{"MEM1_TEST_MAIN=1", "MEM1_DIR=" + m.dir}
+		cmd.Stdin = strings.NewReader("hi")
+		var stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = full, &stderr
+		if err := cmd.Run(); err == nil || !strings.Contains(stderr.String(), want) {
+			t.Errorf("m1 %v: %v\n%s", args, err, stderr.String())
+		}
+	}
 }

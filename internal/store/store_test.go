@@ -302,3 +302,13 @@ func TestReopenKeepsDataAndRefusesOtherSchemas(t *testing.T) {
 		}
 	}
 }
+
+func TestPunctuationIsNotAWord(t *testing.T) {
+	s := open(t)
+	add(t, s, "the cap is 30 s #retry")
+	for query, want := range map[string]int{"#retry, ": 1, "#retry/": 1, "!!!": 0, "cap ?": 1} {
+		if found, err := s.Find(query, 10); err != nil || len(found) != want {
+			t.Errorf("%q: %v, %v; want %d", query, found, err, want)
+		}
+	}
+}

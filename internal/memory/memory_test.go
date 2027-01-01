@@ -90,6 +90,8 @@ func TestLabel(t *testing.T) {
 		{range20, "2027-03-01", "from Mar 20"},
 		{rule("FREQ=WEEKLY;BYDAY=SA,SU,MO"), "2027-01-03", "until Jan 4"},
 		{rule("FREQ=DAILY"), "2027-01-03", "in effect"},
+		{period("2040-01-04", ""), "2027-01-01", "from 2040-01-04"},
+		{Validity{"2027-01-01", "", "FREQ=YEARLY;INTERVAL=50"}, "2027-01-02", "not in the next 8 years"},
 		{Validity{"2027-01-08", "", "FREQ=WEEKLY;INTERVAL=2"}, "2027-01-09", "on Jan 22"},
 		{Validity{"2027-01-08", "2027-01-20", "FREQ=WEEKLY;BYDAY=FR"}, "2027-01-16", "ended"},
 	}
@@ -105,6 +107,7 @@ func TestBadValidity(t *testing.T) {
 		{From: "soon"}, {From: "2027-02-30"}, {Until: "2027-1-4"},
 		{RRule: "monthly 12"}, {RRule: "FREQ=SOMETIMES"}, {RRule: "FREQ=MONTHLY;BYMONTHDAY=40"}, {RRule: "BYMONTHDAY=4"},
 		{RRule: "FREQ=HOURLY"}, {RRule: "FREQ=DAILY;BYHOUR=3"}, {RRule: "FREQ=DAILY;COUNT=3"}, {RRule: "FREQ=DAILY;UNTIL=20270101"},
+		{From: "0001-01-01"}, {RRule: "FREQ=DAILY;DTSTART=20270101T000000Z"}, {RRule: "FREQ=DAILY;INTERVAL=0"}, {RRule: "FREQ=DAILY;COUNT=0"},
 		{RRule: "FREQ=MONTHLY"}, {RRule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR"},
 		{RRule: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"}, {RRule: "DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY"},
 	} {
@@ -117,6 +120,23 @@ func TestBadValidity(t *testing.T) {
 func TestLenCountsURLsAs23(t *testing.T) {
 	if n := Len("see https://example.com/" + strings.Repeat("a", 500)); n != 4+23 {
 		t.Fatalf("got %d", n)
+	}
+	if n := Len("https://" + strings.Repeat("a", maxURL)); n != 8+maxURL {
+		t.Fatalf("a URL over the limit counts as %d", n)
+	}
+}
+
+func TestRuleProblemsAreNotAboutGo(t *testing.T) {
+	for rule, want := range map[string]string{
+		"FREQ=MONTHLY;BYMONTHDAY=x":   `"X" is not a valid number`,
+		"FREQ=DAILY;":                 "each part is NAME=VALUE",
+		"FREQ=WEEKLY;BYDAY=FRIDAY":    "the days are MO, TU, WE, TH, FR, SA and SU",
+		"FREQ=DAILY;BYHOUR=3":         "remove BYHOUR",
+		"FREQ=MONTHLY;BYMONTHDAY=1,,": `"" is not a valid number`,
+	} {
+		if _, err := (Validity{RRule: rule}).check(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: %v, want %q", rule, err, want)
+		}
 	}
 }
 
