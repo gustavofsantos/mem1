@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -212,8 +213,11 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 		}
 	}
 	today := memory.Today()
-	periods := content.Periods(today, memory.Horizon)
-	if err := checkCritical(tx, seq, content, periods, today); err != nil {
+	periods, err := content.Periods(today, memory.Horizon)
+	if err != nil {
+		return m, err
+	}
+	if err := checkCritical(tx, seq, content, today); err != nil {
 		return m, err
 	}
 	m.Content, m.Author, m.Revision = content, author, m.Revision+1
@@ -289,7 +293,12 @@ func (s *Store) refresh(today string) error {
 		if err := tx.QueryRow("SELECT seq FROM memories WHERE id = ?", m.ID).Scan(&seq); err != nil {
 			return err
 		}
-		if err := setPeriods(tx, seq, m.Validity, m.Periods(today, memory.Horizon)); err != nil {
+		periods, err := m.Periods(today, memory.Horizon)
+		if err != nil {
+			// Its label says so too. The others must still be seen.
+			slog.Error("a memory has no dates", "id", m.ID, "error", err)
+		}
+		if err := setPeriods(tx, seq, m.Validity, periods); err != nil {
 			return err
 		}
 	}
@@ -301,9 +310,13 @@ func (s *Store) refresh(today string) error {
 
 // checkCritical refuses content if too many critical memories would apply on
 // the same day.
-func checkCritical(tx *sql.Tx, seq int64, content memory.Content, periods []memory.Period, today string) error {
+func checkCritical(tx *sql.Tx, seq int64, content memory.Content, today string) error {
 	if content.Importance != memory.Critical {
 		return nil
+	}
+	periods, err := content.Periods(today, memory.Horizon)
+	if err != nil {
+		return err
 	}
 	others, err := query(tx, "WHERE importance = 2 AND deleted_at IS NULL AND seq <> ?", seq)
 	if err != nil {
@@ -313,7 +326,10 @@ func checkCritical(tx *sql.Tx, seq int64, content memory.Content, periods []memo
 	days := []string{today}
 	theirs := make([][]memory.Period, len(others))
 	for i, m := range others {
-		theirs[i] = m.Periods(today, memory.Horizon)
+		if theirs[i], err = m.Periods(today, memory.Horizon); err != nil {
+			return memory.Errorf("%v in the critical memory %s, so the days it applies on are unknown. Nothing was saved.\n"+
+				"Correct it first with: m1 edit %s --rrule <rule>. See: m1 guide dates", err, m.ID, m.ID)
+		}
 		for _, p := range theirs[i] {
 			days = append(days, max(p.First, today))
 		}
@@ -367,7 +383,7 @@ func (s *Store) Restore(id string) error {
 		return err
 	}
 	today := memory.Today()
-	if err := checkCritical(tx, seq, m.Content, m.Periods(today, memory.Horizon), today); err != nil {
+	if err := checkCritical(tx, seq, m.Content, today); err != nil {
 		return err
 	}
 	if err := affected(tx.Exec("UPDATE memories SET deleted_at = NULL WHERE seq = ? AND deleted_at IS NOT NULL", seq)); err != nil {

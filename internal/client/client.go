@@ -276,6 +276,7 @@ func (c *Client) call(method, path string, in, out any) error {
 		if err := c.ensure(""); err != nil {
 			return err
 		}
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 

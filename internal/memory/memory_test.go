@@ -2,6 +2,7 @@ package memory
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -94,6 +95,9 @@ func TestLabel(t *testing.T) {
 		{Validity{"2027-01-01", "", "FREQ=YEARLY;INTERVAL=50"}, "2027-01-02", "not in the next 8 years"},
 		{Validity{"2027-01-08", "", "FREQ=WEEKLY;INTERVAL=2"}, "2027-01-09", "on Jan 22"},
 		{Validity{"2027-01-08", "2027-01-20", "FREQ=WEEKLY;BYDAY=FR"}, "2027-01-16", "ended"},
+		{rule("NOT A RULE"), "2027-01-01", "rrule cannot be read"},
+		{rule("FREQ=MONTHLY;BYMONTHDAY=40"), "2027-01-01", "rrule cannot be read"},
+		{rule("FREQ=YEARLY;BYEASTER=300"), "2027-01-01", "rrule cannot be read"},
 	}
 	for _, tt := range tests {
 		if got := tt.v.Label(tt.today); got != tt.label {
@@ -110,9 +114,33 @@ func TestBadValidity(t *testing.T) {
 		{From: "0001-01-01"}, {RRule: "FREQ=DAILY;DTSTART=20270101T000000Z"}, {RRule: "FREQ=DAILY;INTERVAL=0"}, {RRule: "FREQ=DAILY;COUNT=0"},
 		{RRule: "FREQ=MONTHLY"}, {RRule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=FR"},
 		{RRule: "FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30"}, {RRule: "DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY"},
+		// The parser takes these, and then fails in the years that do not have them.
+		{RRule: "FREQ=YEARLY;BYEASTER=258"}, {RRule: "FREQ=YEARLY;BYEASTER=-81"},
+		{Until: "2040-01-01", RRule: "FREQ=YEARLY;BYEASTER=258"},
+		{RRule: "FREQ=MONTHLY;BYDAY=8MO"}, {RRule: "FREQ=MONTHLY;BYDAY=1MO,-6FR"},
+		{RRule: "FREQ=YEARLY;BYMONTH=12;BYDAY=8MO"}, {Until: "2040-01-01", RRule: "FREQ=MONTHLY;BYDAY=6MO"},
 	} {
 		if got, err := v.check(); err == nil {
 			t.Errorf("%+v was accepted as %+v", v, got)
+		}
+	}
+}
+
+func TestLimitsOfRulesWorkInEveryYear(t *testing.T) {
+	// These years have the earliest and the latest Easter there can be.
+	for _, rule := range []string{
+		"FREQ=YEARLY;BYEASTER=-80", "FREQ=YEARLY;BYEASTER=257",
+		"FREQ=MONTHLY;BYDAY=5MO,-5SU", "FREQ=YEARLY;BYMONTH=1,2,12;BYDAY=5MO,-5SU", "FREQ=YEARLY;BYDAY=53MO,-53SU",
+	} {
+		v, err := Validity{RRule: rule}.check()
+		if err != nil {
+			t.Errorf("%s: %v", rule, err)
+			continue
+		}
+		for year := 1700; year < 2300; year++ {
+			if got := v.Label(fmt.Sprintf("%d-01-01", year)); got == "rrule cannot be read" {
+				t.Errorf("%s in %d: %s", rule, year, got)
+			}
 		}
 	}
 }
@@ -133,6 +161,8 @@ func TestRuleProblemsAreNotAboutGo(t *testing.T) {
 		"FREQ=WEEKLY;BYDAY=FRIDAY":    "the days are MO, TU, WE, TH, FR, SA and SU",
 		"FREQ=DAILY;BYHOUR=3":         "remove BYHOUR",
 		"FREQ=MONTHLY;BYMONTHDAY=1,,": `"" is not a valid number`,
+		"FREQ=YEARLY;BYEASTER=300":    "BYEASTER goes from -80 to 257",
+		"FREQ=MONTHLY;BYDAY=8MO":      "the number before a day goes from -5 to 5",
 	} {
 		if _, err := (Validity{RRule: rule}).check(); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v, want %q", rule, err, want)

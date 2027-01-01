@@ -160,6 +160,7 @@ func TestErrorsTeach(t *testing.T) {
 	m.fails("for flag -from: that is an option, not a value", "x", "add", "--from", "--until", "2027-01-15")
 	m.fails("not defined: -priority", "x", "edit", "k3f9x2", "--priority=1")
 	m.fails("x. Nothing was saved", "", "add", "-"+strings.Repeat("x", 500))
+	m.fails("BYEASTER goes from -80 to 257", "x", "add", "--rrule", "FREQ=YEARLY;BYEASTER=300")
 	m.fails("edit takes one id", "x", "edit", "-", "-")
 	m.fails("edit takes one id", "x", "edit", "--importance", "high")
 	m.fails("nothing to change", "", "edit", "k3f9x2")

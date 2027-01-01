@@ -227,6 +227,40 @@ func TestTooManyCritical(t *testing.T) {
 	}
 }
 
+// An earlier version could save a rule that this one cannot read.
+func TestUnreadableRuleHidesNoOtherMemory(t *testing.T) {
+	for _, rule := range []string{"NOT A RULE", "FREQ=YEARLY;BYEASTER=300"} {
+		t.Run(rule, func(t *testing.T) {
+			s := open(t)
+			bad := add(t, s, "bad", "importance=critical", "rrule=FREQ=DAILY")
+			good := add(t, s, "good", "importance=critical", "rrule=FREQ=DAILY")
+			if _, err := s.db.Exec("DROP TRIGGER revisions_immutable"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec("UPDATE revisions SET rrule = ? WHERE fact = 'bad'", rule); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.notices(in(100)) // computes the periods again
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, ids(got.Critical), []string{good})
+			equal(t, find(t, s, "bad"), []string{bad})
+
+			another := say(t, "another", "importance=critical")
+			if _, err := s.Add(memory.Me, another); err == nil || !strings.Contains(err.Error(), "m1 edit "+bad+" --rrule") {
+				t.Errorf("who counts the critical ones must learn which one to correct: %v", err)
+			}
+			if _, err := s.Edit(bad, memory.Me, say(t, "corrected", "rrule=FREQ=DAILY"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Add(memory.Me, another); err != nil {
+				t.Errorf("after correcting it: %v", err)
+			}
+		})
+	}
+}
+
 func TestTags(t *testing.T) {
 	s := open(t)
 	add(t, s, "a #checkout/charge\n\nb #checkout/refund")
