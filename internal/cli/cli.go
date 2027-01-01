@@ -18,9 +18,9 @@ import (
 	"github.com/gustavofsantos/mem1/internal/tui"
 )
 
-// guide is all an agent needs to know. It is also a valid skill file.
+// guide is the manual page: all an agent needs to know.
 //
-//go:embed SKILL.md
+//go:embed guide.txt
 var guide string
 
 // maxInput is far above any valid text; it only stops a runaway pipe.

@@ -28,20 +28,12 @@ Colors come from your terminal theme.
 
 ## For agents
 
-`mem1 guide` prints all an agent needs to know: the commands, when to use them
-and how to write. The output is also a skill, which Claude Code and Cursor
-load by themselves when it applies:
-
-```sh
-mkdir -p ~/.claude/skills/mem1
-mem1 guide > ~/.claude/skills/mem1/SKILL.md
-```
-
-Run it again after you update mem1. If your agent has no skills, add this line
-to its `AGENTS.md` instead:
+`mem1 guide` prints a manual page with all an agent needs to know: the
+commands, when to use them and how to write. Tell your agent to read it, in the
+`CLAUDE.local.md`, `CLAUDE.md` or `AGENTS.md` of each project:
 
 ```
-Run `mem1 guide` before you start a task.
+Run `mem1 guide` before you start a task, and follow it.
 ```
 
 These are all the commands:
