@@ -121,9 +121,7 @@ func TestErrorsTeach(t *testing.T) {
 func TestGuideForAgents(t *testing.T) {
 	m := setup(t)
 	guide := m.ok("", "guide")
-	if !strings.HasPrefix(guide, "---\nname: mem1\ndescription: ") {
-		t.Errorf("not a skill file:\n%s", guide)
-	}
+	contains(t, guide, "mem1 find", "mem1 show", "mem1 add <<'EOF'", "mem1 reply", "mem1 edit", "mem1 delete")
 	if m.ok("") != guide || m.ok("", "--help") != guide {
 		t.Error("mem1 and mem1 --help do not print the guide")
 	}
