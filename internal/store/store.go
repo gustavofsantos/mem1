@@ -89,6 +89,8 @@ func explain(path string, err error) error {
 		switch failure.Code() & 0xff { // the rest is detail about the same problem
 		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
 			return fmt.Errorf("another program is using %s. Close it and try again", path)
+		case sqlite3.SQLITE_FULL, sqlite3.SQLITE_IOERR:
+			return fmt.Errorf("opening %s: %w. Check that the disk works and has free space", path, err)
 		case sqlite3.SQLITE_NOTADB, sqlite3.SQLITE_CORRUPT:
 			return fmt.Errorf("%s is damaged or is not a database: %w. Put a backup in its place, or move it away to start empty", path, err)
 		}
