@@ -253,7 +253,73 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 			return m, err
 		}
 	}
-	return m, setPeriods(tx, seq, content.Validity, periods)
+	if err := setPeriods(tx, seq, content.Validity, periods); err != nil {
+		return m, err
+	}
+	return m, verify(tx, seq, m, periods)
+}
+
+// verify reads back what revise wrote. Only a defect makes it fail, and then
+// nothing may be saved: revisions never change, so it could not be corrected.
+// Its errors go to the log, so they do not say what the memory does.
+func verify(tx *sql.Tx, seq int64, m memory.Memory, periods []memory.Period) error {
+	wrong := func(what string) error { return fmt.Errorf("the %s of %s was not written as it should", what, m.ID) }
+	gotSeq, got, err := get(tx, m.ID)
+	if errors.Is(err, ErrNotFound) || err == nil && (gotSeq != seq || got != m) {
+		return wrong("latest revision")
+	} else if err != nil {
+		return err
+	}
+	var indexed bool
+	err = tx.QueryRow("SELECT EXISTS (SELECT 1 FROM search WHERE rowid = ? AND fact = ? AND details = ?)", seq, m.Fact, m.Details).Scan(&indexed)
+	if err != nil {
+		return err
+	}
+	if !indexed {
+		return wrong("search index")
+	}
+	var days []string
+	if m.Validity != (memory.Validity{}) {
+		for _, p := range periods {
+			days = append(days, p.First+" "+p.Last)
+		}
+	}
+	for _, index := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"index of tags", "SELECT tag FROM tags WHERE seq = ?", memory.Tags(m.Fact + "\n" + m.Details)},
+		{"index of periods", "SELECT first_day || ' ' || last_day FROM periods WHERE seq = ?", days},
+	} {
+		got, err := texts(tx, index.sql, seq)
+		if err != nil {
+			return err
+		}
+		slices.Sort(got)
+		slices.Sort(index.want)
+		if !slices.Equal(got, index.want) {
+			return wrong(index.name)
+		}
+	}
+	return nil
+}
+
+// texts returns the only column of a query.
+func texts(tx *sql.Tx, sql string, args ...any) ([]string, error) {
+	rows, err := tx.Query(sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		all = append(all, text)
+	}
+	return all, rows.Err()
 }
 
 func setPeriods(tx *sql.Tx, seq int64, v memory.Validity, periods []memory.Period) error {
@@ -513,6 +579,9 @@ func (s *Store) Tags() ([]memory.Tag, error) {
 // filters that include their subtags; any word may match. With words, the
 // most important and then the most relevant come first; without, the latest.
 func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
+	if err := memory.CheckQuery(text); err != nil {
+		return nil, err
+	}
 	where, args := "WHERE deleted_at IS NULL", []any{}
 	for _, tag := range memory.Tags(text) {
 		where += " AND latest.seq IN (SELECT seq FROM tags WHERE tag = ? OR (tag > ? AND tag < ?))"

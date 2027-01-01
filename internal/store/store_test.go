@@ -263,6 +263,43 @@ func TestAuthorIsAName(t *testing.T) {
 	}
 }
 
+// The triggers stand for a defect that writes something else.
+func TestWritesAreReadBack(t *testing.T) {
+	for name, trigger := range map[string]string{
+		"revision": "AFTER UPDATE OF revision ON memories BEGIN UPDATE memories SET revision = 0 WHERE seq = new.seq; END",
+		"tags":     "AFTER INSERT ON tags BEGIN DELETE FROM tags WHERE tag = new.tag; END",
+		"search":   "AFTER INSERT ON tags BEGIN DELETE FROM search WHERE rowid = new.seq; END",
+		"periods":  "AFTER INSERT ON periods BEGIN UPDATE periods SET last_day = '2000-01-01' WHERE seq = new.seq; END",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			id := add(t, s, "before #a", "from=2027-01-01")
+			if _, err := s.db.Exec("CREATE TRIGGER defect " + trigger); err != nil {
+				t.Fatal(err)
+			}
+			private := say(t, "private #words", "from=2027-01-02")
+			_, added := s.Add(memory.Me, private)
+			_, edited := s.Edit(id, memory.Me, private, 0)
+			for _, err := range []error{added, edited} {
+				var rule *memory.Error
+				if err == nil || errors.As(err, &rule) || errors.Is(err, ErrNotFound) {
+					t.Errorf("a defect is not a mistake of the author: %v", err)
+				} else if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "words") {
+					t.Errorf("the log would have content: %v", err)
+				}
+			}
+			if _, err := s.db.Exec("DROP TRIGGER defect"); err != nil {
+				t.Fatal(err)
+			}
+			equal(t, find(t, s, ""), []string{id})
+			equal(t, find(t, s, "before #a"), []string{id})
+			if m, err := s.Get(id); err != nil || m.Revision != 1 {
+				t.Errorf("revision %d, %v", m.Revision, err)
+			}
+		})
+	}
+}
+
 func TestTooManyCritical(t *testing.T) {
 	s := open(t)
 	var first string

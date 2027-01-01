@@ -204,8 +204,8 @@ func CheckAuthor(name string) error {
 
 // CheckQuery refuses a search that cannot be run as it was written.
 func CheckQuery(query string) error {
-	if !utf8.ValidString(query) {
-		return Errorf("the search is not valid UTF-8")
+	if err := checkText("the search", query); err != nil {
+		return Errorf("%v", err)
 	}
 	if n := utf8.RuneCountInString(query); n > MaxQuery {
 		return Errorf("the search has %d characters; the limit is %d. Use a few words or a #tag.", n, MaxQuery)
