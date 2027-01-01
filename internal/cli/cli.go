@@ -20,6 +20,7 @@ import (
 	"github.com/gustavofsantos/mem1/internal/daemon"
 	"github.com/gustavofsantos/mem1/internal/memory"
 	"github.com/gustavofsantos/mem1/internal/tui"
+	"github.com/spf13/pflag"
 )
 
 // guide holds the manual. Agents read guide.txt at the start of every
@@ -259,42 +260,32 @@ func printGuide(dir string, pages []string) error {
 // options reads the options of add and edit, which may come before or after
 // the id. An option that is not given stays nil.
 func options(verb string, args []string) (change memory.Change, rest []string, err error) {
-	fields := map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule}
-	fail := func(problem string) error {
-		return fmt.Errorf("%s. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", problem, verb, verb)
-	}
-	for len(args) > 0 {
-		arg := args[0]
-		args = args[1:]
-		if !strings.HasPrefix(arg, "-") {
-			rest = append(rest, arg)
-			continue
-		}
-		name, value, given := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-		field := fields[name]
-		if field == nil && name != "importance" {
-			return change, nil, fail(fmt.Sprintf("%s has no option %.40q", verb, strings.TrimSuffix(arg, "="+value)))
-		}
-		if !given {
-			if len(args) == 0 || strings.HasPrefix(args[0], "--") {
-				return change, nil, fail(fmt.Sprintf("--%s needs a value", name))
+	flags := pflag.NewFlagSet(verb, pflag.ContinueOnError)
+	flags.Func("importance", "", func(value string) error {
+		level, err := memory.ParseImportance(value)
+		change.Importance = &level
+		return err
+	})
+	for name, field := range map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
+		flags.Func(name, "", func(value string) error {
+			if strings.HasPrefix(value, "--") {
+				return errors.New("that is an option, not a value")
 			}
-			value, args = args[0], args[1:]
-		}
-		if name == "importance" {
-			level, err := memory.ParseImportance(value)
-			if err != nil {
-				return change, nil, err
+			if value == "none" {
+				value = ""
 			}
-			change.Importance = &level
-			continue
-		}
-		if value == "none" {
-			value = ""
-		}
-		*field = &value
+			*field = &value
+			return nil
+		})
 	}
-	return change, rest, nil
+	if err := flags.Parse(args); err != nil {
+		if invalid := (*memory.Error)(nil); errors.As(err, &invalid) {
+			return change, nil, invalid
+		}
+		// Cut short, as it may quote a whole text that starts with a dash.
+		return change, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
+	}
+	return change, flags.Args(), nil
 }
 
 func setText(change *memory.Change, text string) {

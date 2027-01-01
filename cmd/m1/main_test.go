@@ -153,8 +153,10 @@ func TestErrorsTeach(t *testing.T) {
 	m.fails("the byte 0xFF in the fact, after \"caf\", is not valid UTF-8", "caf\xff", "add")
 	m.fails("remove the control character U+001B from the details, after \"red \"", "x\n\nred \x1b[31m", "add")
 	m.fails("more than 256 KiB", strings.Repeat("x", 300<<10), "add")
-	m.fails("--from needs a value", "x", "add", "--from", "--until", "2027-01-15")
-	m.fails("edit has no option \"--priority\"", "x", "edit", "k3f9x2", "--priority=1")
+	m.fails("flag needs an argument: --from", "x", "add", "--from")
+	m.fails("for \"--from\" flag: that is an option, not a value", "x", "add", "--from", "--until", "2027-01-15")
+	m.fails("unknown flag: --priority", "x", "edit", "k3f9x2", "--priority=1")
+	m.fails("x. Nothing was saved", "", "add", "-"+strings.Repeat("x", 500))
 	m.fails("edit takes one id", "x", "edit", "--importance", "high")
 	m.fails("nothing to change", "", "edit", "k3f9x2")
 	for _, id := range []string{"", ".", "..", "/", "--id", "a/b", "k3f9x2]]x"} {
