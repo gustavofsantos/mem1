@@ -91,11 +91,11 @@ func (d draft) text() string {
 
 // fields are the lines at the end of a draft. They exist only here: agents
 // have options instead.
-var fields = []string{"Importance", "From", "Until", "RRule"}
+var fields = []string{"Importance", "From", "Until", "RRule", "Refs"}
 
 // template writes a memory the way read takes it.
 func template(c memory.Content) string {
-	values := []string{c.Importance.String(), c.From, c.Until, c.RRule}
+	values := []string{c.Importance.String(), c.From, c.Until, c.RRule, c.Refs}
 	text := c.Text() + "\n\n\n"
 	if c.Details != "" {
 		text = c.Text() + "\n\n"
@@ -143,8 +143,8 @@ func (d draft) change() (memory.Change, error) {
 	text, values := d.read()
 	fact, details := memory.Split(text)
 	importance, err := memory.ParseImportance(cmp.Or(values["importance"], "normal"))
-	from, until, rrule := values["from"], values["until"], values["rrule"]
-	return memory.Change{Fact: &fact, Details: &details, Importance: &importance, From: &from, Until: &until, RRule: &rrule}, err
+	from, until, rrule, refs := values["from"], values["until"], values["rrule"], values["refs"]
+	return memory.Change{Fact: &fact, Details: &details, Importance: &importance, From: &from, Until: &until, RRule: &rrule, Refs: &refs}, err
 }
 
 // finished reports whether the draft should be saved now that the editor is
@@ -177,4 +177,45 @@ func (d draft) save(c *client.Client) (string, error) {
 	}
 	os.Remove(d.path)
 	return m.ID, nil
+}
+
+// Edit changes one memory in the person's editor, outside the interface. What
+// is not saved stays as a draft, which the interface opens too.
+func Edit(c *client.Client, dir, id string) error {
+	m, err := c.Get(id)
+	if err != nil {
+		return err
+	}
+	d := draft{verb: "edit", id: id, revision: m.Revision, original: template(m.Content)}
+	cmd, err := d.open(filepath.Join(dir, "drafts"))
+	if err != nil {
+		return err
+	}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = cmd.Run()
+	if exit := (*exec.ExitError)(nil); err != nil && !errors.As(err, &exit) {
+		d.finished(false) // a draft nobody saw must not come back
+		return fmt.Errorf("the editor did not open: %w. Set $EDITOR", err)
+	}
+	again := "What you wrote opens again with: m1 edit " + id
+	if !d.finished(err == nil) {
+		if _, err := os.Stat(d.path); err == nil {
+			return errors.New("the editor closed without saving, so nothing was changed. " + again)
+		}
+		return nil // nothing new was written
+	}
+	_, err = d.save(c)
+	var failure *api.Error
+	if errors.As(err, &failure) && failure.Current != nil {
+		// Saving again is now a choice, as in the interface.
+		next := strings.TrimSuffix(d.path, fmt.Sprintf("-%d.md", d.revision)) + fmt.Sprintf("-%d.md", failure.Current.Revision)
+		if err := os.Rename(d.path, next); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w. Nothing was saved. It now says:\n\n%s\n%s\nSaving it there replaces the above", err, template(failure.Current.Content), again)
+	}
+	if err != nil {
+		return fmt.Errorf("%w\n%s", err, again)
+	}
+	return nil
 }

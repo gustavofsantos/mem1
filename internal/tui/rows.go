@@ -200,7 +200,7 @@ func visible(r rune) rune {
 	return unicode.ReplacementChar
 }
 
-// paint styles one line: tags and references are quiet, found words stand out.
+// paint styles one line: tags are quiet, found words stand out.
 func paint(line string, text, dim, accent lipgloss.Style, words []string) string {
 	type span struct {
 		from, to int
@@ -209,9 +209,6 @@ func paint(line string, text, dim, accent lipgloss.Style, words []string) string
 	var spans []span
 	for _, s := range memory.TagSpans(line) {
 		spans = append(spans, span{s[0], s[1], dim})
-	}
-	for _, m := range memory.RefSpans(line) {
-		spans = append(spans, span{m[0], m[1], dim})
 	}
 	for _, w := range words {
 		for _, m := range regexp.MustCompile(`(?i)`+regexp.QuoteMeta(w)).FindAllStringIndex(line, -1) {

@@ -27,10 +27,15 @@ import (
 //go:embed schema.sql
 var schema string
 
-// schema3 is what version 3 adds to it.
+// schema3 is what version 3 adds to it, and never changes either.
 //
 //go:embed schema3.sql
 var schema3 string
+
+// schema4 is what version 4 adds to that.
+//
+//go:embed schema4.sql
+var schema4 string
 
 // ErrNotFound means no memory in use has the given id.
 var ErrNotFound = errors.New("memory not found")
@@ -88,7 +93,7 @@ func Open(path string) (*Store, error) {
 
 // schemaVersion grows with each change to the schema. Version 1 was a draft
 // that never left development.
-const schemaVersion = 3
+const schemaVersion = 4
 
 // explain says what to do about a database that did not open.
 func explain(path string, err error) error {
@@ -115,20 +120,25 @@ func migrate(db *sql.DB, path string) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
-	statements := schema3
+	var statements string
 	switch {
 	case version == schemaVersion:
 		return nil
 	case version > schemaVersion:
 		return errors.New("the database was created by a newer mem1; update this binary")
+	case version == 3:
+		statements = schema4
 	case version == 2:
-		if err := backup(db, filepath.Join(filepath.Dir(path), "mem1-version2.db")); err != nil {
-			return err
-		}
+		statements = schema3 + ";" + schema4
 	case version == 0:
-		statements = schema + ";" + schema3
+		statements = schema + ";" + schema3 + ";" + schema4
 	default:
 		return errors.New("the database is from a draft of mem1 that this version cannot read; move mem1.db to another place to start again")
+	}
+	if version > 0 {
+		if err := backup(db, filepath.Join(filepath.Dir(path), fmt.Sprintf("mem1-version%d.db", version))); err != nil {
+			return err
+		}
 	}
 	tx, err := db.Begin()
 	if err != nil {
@@ -253,14 +263,34 @@ func freeMilli(tx *sql.Tx, now int64) (int64, error) {
 	}
 }
 
+// checkRefs refuses the references that m does not have yet and cannot have.
+// One that it has stays, also after the other memory is deleted.
+func checkRefs(tx *sql.Tx, m memory.Memory, refs string) error {
+	had := strings.Fields(m.Refs)
+	for _, ref := range strings.Fields(refs) {
+		if slices.Contains(had, ref) {
+			continue
+		}
+		if ref == m.ID {
+			return memory.Errorf("%s cannot refer to itself. Nothing was saved.", ref)
+		}
+		_, other, err := get(tx, ref)
+		switch {
+		case errors.Is(err, ErrNotFound):
+			return memory.Errorf("no memory has the id %q. Search with: m1 find\nNothing was saved.", ref)
+		case err != nil:
+			return err
+		case other.Deleted:
+			return memory.Errorf("the memory %s was deleted. Search with: m1 find\nNothing was saved.", ref)
+		}
+	}
+	return nil
+}
+
 // revise adds the next revision of m and indexes it.
 func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memory.Content) (memory.Memory, error) {
-	for _, ref := range memory.Refs(content.Fact + "\n" + content.Details) {
-		if _, _, err := get(tx, ref); errors.Is(err, ErrNotFound) {
-			return m, memory.Errorf("[[%s]] does not name a memory. Nothing was saved.", ref)
-		} else if err != nil {
-			return m, err
-		}
+	if err := checkRefs(tx, m, content.Refs); err != nil {
+		return m, err
 	}
 	today := memory.Today()
 	periods, err := content.Periods(today, memory.Horizon)
@@ -281,9 +311,9 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 		args []any
 	}
 	statements := []statement{
-		{`INSERT INTO revisions (seq, revision, fact, details, importance, valid_from, valid_until, rrule, author, created_at)
-			VALUES (?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), nullif(?, ''), ?, ?)`,
-			[]any{seq, m.Revision, m.Fact, m.Details, int(m.Importance), m.From, m.Until, m.RRule, m.Author, m.RevisedAt.UnixMilli()}},
+		{`INSERT INTO revisions (seq, revision, fact, details, importance, valid_from, valid_until, rrule, refs, author, created_at)
+			VALUES (?, ?, ?, ?, ?, nullif(?, ''), nullif(?, ''), nullif(?, ''), ?, ?, ?)`,
+			[]any{seq, m.Revision, m.Fact, m.Details, int(m.Importance), m.From, m.Until, m.RRule, m.Refs, m.Author, m.RevisedAt.UnixMilli()}},
 		{"UPDATE memories SET revision = ? WHERE seq = ?", []any{m.Revision, seq}},
 		{"DELETE FROM search WHERE rowid = ?", []any{seq}},
 		{"INSERT INTO search (rowid, fact, details) VALUES (?, ?, ?)", []any{seq, m.Fact, m.Details}},
@@ -447,7 +477,7 @@ func checkCritical(tx *sql.Tx, seq int64, content memory.Content, today string) 
 	for i, m := range others {
 		if theirs[i], err = m.Periods(today, memory.Horizon); err != nil {
 			return memory.Errorf("%v in the critical memory %s, so the days it applies on are unknown. Nothing was saved.\n"+
-				"Correct it first with: m1 edit %s --rrule <rule>. See: m1 guide dates", err, m.ID, m.ID)
+				"Correct it first with: m1 edit set %s --rrule <rule>. See: m1 guide dates", err, m.ID, m.ID)
 		}
 		for _, p := range theirs[i] {
 			days = append(days, max(p.First, today))
@@ -549,12 +579,12 @@ func (s *Store) Get(id string) (memory.Full, error) {
 		return memory.Full{}, ErrDeleted
 	}
 	full := memory.Full{Memory: m}
-	for _, ref := range memory.Refs(m.Fact + "\n" + m.Details) {
+	for _, ref := range strings.Fields(m.Refs) {
 		_, r, err := get(s.db, ref)
 		if err != nil {
 			return memory.Full{}, err
 		}
-		full.Refs = append(full.Refs, r)
+		full.References = append(full.References, r)
 	}
 	return full, nil
 }
@@ -667,7 +697,7 @@ func matchExpr(words string) string {
 }
 
 const columns = `latest.seq, id, latest.fact, latest.details, importance,
-	coalesce(valid_from, ''), coalesce(valid_until, ''), coalesce(rrule, ''),
+	coalesce(valid_from, ''), coalesce(valid_until, ''), coalesce(rrule, ''), refs,
 	revision, author, created_at, deleted_at IS NOT NULL`
 
 // queryer is a database or a transaction.
@@ -710,7 +740,7 @@ func query(q queryer, where string, args ...any) ([]memory.Memory, error) {
 
 func scan(rows *sql.Rows) (seq int64, m memory.Memory, err error) {
 	var ms int64
-	if err := rows.Scan(&seq, &m.ID, &m.Fact, &m.Details, &m.Importance, &m.From, &m.Until, &m.RRule, &m.Revision, &m.Author, &ms, &m.Deleted); err != nil {
+	if err := rows.Scan(&seq, &m.ID, &m.Fact, &m.Details, &m.Importance, &m.From, &m.Until, &m.RRule, &m.Refs, &m.Revision, &m.Author, &ms, &m.Deleted); err != nil {
 		return 0, m, err
 	}
 	m.RevisedAt = time.UnixMilli(ms)

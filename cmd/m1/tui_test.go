@@ -209,6 +209,81 @@ func TestInterfaceWithoutAnEditor(t *testing.T) {
 	}
 }
 
+// edit runs m1 edit in a terminal until it ends.
+func (m mem1) edit(id string, env ...string) (string, error) {
+	m.t.Helper()
+	cmd := exec.Command(os.Args[0], "edit", id)
+	cmd.Env = append([]string{"MEM1_TEST_MAIN=1", "MEM1_DIR=" + m.dir, "PATH=" + os.Getenv("PATH"), "EDITOR=" + filepath.Join(m.dir, "editor")}, env...)
+	term, err := screen.Start(cmd, 100, 30)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	defer term.Close()
+	err = term.WaitExit(patience)
+	return term.Text(), err
+}
+
+func TestEditInTheEditor(t *testing.T) {
+	m := setup(t)
+	ref := m.ok("other", "add")
+	id := m.ok("one", "add", "--ref", ref)
+	editor := func(script string) {
+		if err := os.WriteFile(filepath.Join(m.dir, "editor"), []byte("#!/bin/sh\n"+script+"\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drafts := func() int {
+		left, _ := filepath.Glob(filepath.Join(m.dir, "drafts", "*"))
+		return len(left)
+	}
+	edit := func(ok bool, want string) {
+		t.Helper()
+		out, err := m.edit(id)
+		if (err == nil) != ok {
+			t.Errorf("%v\n%s", err, out)
+		}
+		contains(t, out, want)
+	}
+
+	editor("true")
+	edit(true, id)
+	contains(t, m.ok("", "show", id), "revision: 1")
+
+	editor(`sed 's/^one/two/; s/^Importance:.*/Importance: high/; s/^Refs: ` + ref + `$/Refs:/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"`)
+	edit(true, id)
+	out := m.ok("", "show", id)
+	contains(t, out, "revision: 2", "importance: high", "two")
+	if strings.Contains(out, "REFERENCES") || drafts() != 0 {
+		t.Errorf("%d drafts left:\n%s", drafts(), out)
+	}
+
+	// What breaks a rule stays, and opens again.
+	editor(`sed 's/^Refs:.*/Refs: zzzzzz/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"`)
+	edit(false, "opens again with: m1 edit "+id)
+	editor("false")
+	edit(false, "opens again")
+	editor(`sed 's/^Refs: zzzzzz/Refs: ` + ref + `/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"`)
+	edit(true, id)
+	contains(t, m.ok("", "show", id), "revision: 3", ref+" · other")
+
+	// An agent writes while the editor is open.
+	editor(`sed 's/^two/mine/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"; AI_AGENT=x '` + os.Args[0] + `' edit set ` + id + ` --importance normal`)
+	edit(false, "changed while you were editing")
+	contains(t, m.ok("", "show", id), "revision: 4", "two")
+	editor(`touch "$1"`)
+	edit(true, id)
+	contains(t, m.ok("", "show", id), "revision: 5", "mine")
+
+	out, err := m.edit(id, "EDITOR=/nowhere/vi")
+	if err == nil || drafts() != 0 {
+		t.Errorf("%v, %d drafts", err, drafts())
+	}
+	contains(t, out, "Set $EDITOR")
+	if out, err := m.edit(id, "AI_AGENT=x"); err == nil || !strings.Contains(out, "m1 edit set "+id+" --text") {
+		t.Errorf("an agent got an editor: %v\n%s", err, out)
+	}
+}
+
 func TestInterfaceKeepsARefusedUndo(t *testing.T) {
 	m := setup(t)
 	for i := range memory.MaxCritical {

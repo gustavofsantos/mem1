@@ -1,7 +1,7 @@
 NAME
     dates - when a memory applies
 
-    These are options of add and edit. Without them, a memory always applies.
+    These are options of m1 add and m1 edit set. Without them, a memory always applies.
 
 OPTIONS
     --from <date>, --until <date>
@@ -20,4 +20,4 @@ m1 add --importance critical --from 2027-01-04 --until 2027-01-15 <<'EOF'
 Production is in code freeze: no deploys or changes. #production
 EOF
 
-m1 edit k3f9x2 --until 2027-01-22 </dev/null
+m1 edit set k3f9x2 --until 2027-01-22
