@@ -54,20 +54,9 @@ short page: when to use the memory, the commands, and what matters today. It
 points to a page for each command, such as `m1 guide add`, which is also what
 `m1 add --help` prints.
 
-In Claude Code, a hook shows that page at the start of every session, and a
-permission lets Claude use the memory without asking you each time. Put both
-in `~/.claude/settings.json`:
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      { "hooks": [{ "type": "command", "command": "m1 guide" }] }
-    ]
-  },
-  "permissions": { "allow": ["Bash(m1 *)"] }
-}
-```
+In Claude Code, hooks show that page at the start of every session and remind
+Claude to save what it learned after each commit. To set them up, follow
+[Use mem1 with Claude Code](docs/claude-code.md).
 
 For other agents, add this line to the `AGENTS.md` of each project:
 
