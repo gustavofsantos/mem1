@@ -149,3 +149,38 @@ func TestDraftFields(t *testing.T) {
 		}
 	}
 }
+
+func TestRowsFitNarrowScreens(t *testing.T) {
+	for _, r := range []row{
+		{level: memory.Critical, left: "until 2029-01-01  yesterday", right: "changed while you were editing", body: "fact"},
+		{quiet: true, body: "#" + strings.Repeat("t", 90), right: "12"},
+	} {
+		for _, line := range r.render(20, newTheme(nil, nil), false, nil) {
+			if w := ansi.StringWidth(line); w != 20 {
+				t.Errorf("width %d: %q", w, ansi.Strip(line))
+			}
+		}
+	}
+	tag := row{quiet: true, body: "#" + strings.Repeat("t", 90), right: "12"}
+	if got := ansi.Strip(tag.render(40, newTheme(nil, nil), false, nil)[0]); !strings.HasSuffix(got, "…  12  ") {
+		t.Errorf("the count is out of sight: %q", got)
+	}
+}
+
+func TestControlCharactersAreShownNotSent(t *testing.T) {
+	if got := wrap("a\x1b[2J\x07\x7f\u009b\xffb", 40); len(got) != 1 || got[0] != "a␛[2J␇␡\uFFFD\uFFFDb" {
+		t.Errorf("wrap = %q", got)
+	}
+}
+
+func TestOlderLoadsDoNotWin(t *testing.T) {
+	var l loads
+	shown := ""
+	show := func(s string) func() func() { return func() func() { return func() { shown = s } } }
+	older, newer := l.run(show("older")), l.run(show("newer"))
+	newer().(loaded).apply()
+	older().(loaded).apply()
+	if shown != "newer" {
+		t.Errorf("shows what the %s load read", shown)
+	}
+}

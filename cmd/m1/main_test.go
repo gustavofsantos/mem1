@@ -25,6 +25,9 @@ func TestMain(m *testing.M) {
 	if os.Getenv("MEM1_TEST_MAIN") != "" {
 		os.Exit(cli.Run(os.Args[1:]))
 	}
+	// A client in a test can start the daemon too. Without this it would run
+	// all the tests again, each of them doing the same.
+	os.Setenv("MEM1_TEST_MAIN", "1")
 	os.Exit(m.Run())
 }
 

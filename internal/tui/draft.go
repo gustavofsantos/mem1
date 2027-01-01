@@ -30,6 +30,10 @@ type draft struct {
 // open prepares the file in dir, or finds the one left from last time, and
 // returns the command that edits it.
 func (d *draft) open(dir string) (*exec.Cmd, error) {
+	editor, err := editor()
+	if err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -60,10 +64,6 @@ func (d *draft) open(dir string) (*exec.Cmd, error) {
 		return nil, err
 	}
 	d.opened = info.ModTime()
-	editor, err := editor()
-	if err != nil {
-		return nil, err
-	}
 	return exec.Command(editor[0], append(editor[1:], d.path)...), nil
 }
 
