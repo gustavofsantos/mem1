@@ -14,7 +14,7 @@ import (
 	"github.com/gustavofsantos/mem1/internal/client"
 )
 
-// The test binary stands in for mem1, so these tests cover the real
+// The test binary stands in for m1, so these tests cover the real
 // processes: the command, the daemon it starts and the socket between them.
 func TestMain(m *testing.M) {
 	if os.Getenv("MEM1_TEST_MAIN") != "" {
@@ -66,7 +66,7 @@ func (m mem1) ok(stdin string, args ...string) string {
 	m.t.Helper()
 	out, err := m.exec(stdin, args...)
 	if err != nil {
-		m.t.Fatalf("mem1 %v: %v\n%s", args, err, out)
+		m.t.Fatalf("m1 %v: %v\n%s", args, err, out)
 	}
 	return out
 }
@@ -75,7 +75,7 @@ func (m mem1) fails(want, stdin string, args ...string) {
 	m.t.Helper()
 	out, err := m.exec(stdin, args...)
 	if err == nil || !strings.Contains(out, want) {
-		m.t.Errorf("mem1 %v: error %v, want output with %q, got:\n%s", args, err, want, out)
+		m.t.Errorf("m1 %v: error %v, want output with %q, got:\n%s", args, err, want, out)
 	}
 }
 
@@ -135,28 +135,44 @@ func TestOptions(t *testing.T) {
 	m.fails("normal, high or critical", "x", "add", "--importance", "urgent")
 	m.fails("not \"soon\"", "x", "add", "--from", "soon")
 	m.fails("FREQ=MONTHLY;BYMONTHDAY=12", "x", "add", "--rrule", "monthly")
-	m.fails("options of add are", "x", "add", "--priority", "1")
+	m.fails("m1 guide add", "x", "add", "--priority", "1")
 	m.fails("<<'EOF'", "", "edit", id)
 }
 
 func TestErrorsTeach(t *testing.T) {
 	m := setup(t)
-	m.fails("mem1 add <<'EOF'", "", "add", "some text")
-	m.fails("mem1 edit k3f9x2 <<'EOF'", "", "edit", "k3f9x2", "some text")
+	m.fails("m1 add <<'EOF'", "", "add", "some text")
+	m.fails("m1 edit k3f9x2 <<'EOF'", "", "edit", "k3f9x2", "some text")
 	m.fails("fact is missing", "", "add")
 	m.fails("the fact has 141 characters", strings.Repeat("x", 141), "add")
-	m.fails("mem1 find", "", "show", "zzzzzz")
-	m.fails("mem1 guide", "", "list")
+	m.fails("m1 find", "", "show", "zzzzzz")
+	m.fails("m1 guide", "", "list")
 	m.fails("no options", "", "find", "--tag", "x")
 }
 
 func TestGuideForAgents(t *testing.T) {
 	m := setup(t)
 	guide := m.ok("", "guide")
-	contains(t, guide, "mem1 find", "mem1 show", "mem1 add <<'EOF'", "mem1 edit", "mem1 delete")
+	contains(t, guide, "m1 find", "m1 show", "m1 add", "m1 edit", "m1 delete", "m1 guide add", "m1 guide dates")
 	if m.ok("") != guide || m.ok("", "--help") != guide {
-		t.Error("mem1 and mem1 --help do not print the guide")
+		t.Error("m1 and m1 --help do not print the guide")
 	}
+
+	// Each command has a page, reached in two ways, that needs no daemon.
+	pages := setup(t)
+	for _, name := range []string{"find", "show", "add", "edit", "delete"} {
+		page := pages.ok("", "guide", name)
+		contains(t, page, "m1 "+name+" - ")
+		if pages.ok("", name, "--help") != page {
+			t.Errorf("m1 %s --help is not its page of the guide", name)
+		}
+	}
+	contains(t, pages.ok("", "guide", "add"), "m1 add --importance high <<'EOF'")
+	contains(t, pages.ok("", "guide", "dates"), "--rrule")
+	if _, err := os.Stat(filepath.Join(pages.dir, "mem1.sock")); err == nil {
+		t.Error("a page of the guide started the daemon")
+	}
+	pages.fails("Its pages are find", "", "guide", "tags")
 }
 
 func TestManyAgentsStartOneDaemon(t *testing.T) {

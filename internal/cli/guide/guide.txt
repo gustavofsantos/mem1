@@ -1,0 +1,25 @@
+NAME
+    m1 - a memory shared by every agent and the user, on this computer
+
+    Your memory ends with this session. m1 keeps what you learned for the
+    next one, whichever agent it is.
+
+WHEN TO USE IT
+    Starting a task: find its subject, then show what looks relevant.
+    After a decision, a surprise or a correction from the user: save it.
+    When a memory is wrong or outdated: edit it. Do not add a second version.
+    Always: follow what is under CRITICAL, whatever you searched for.
+
+COMMANDS
+    m1 find [query]         search; "#tag" filters, "#" lists tags, empty is
+                            the latest
+    m1 show <id>            one memory, with its details and references
+    m1 add [options]        save a memory, read from stdin; prints its id
+    m1 edit <id> [options]  change a memory
+    m1 delete <id>          remove a memory
+
+MORE
+    This page is enough to search. Read the others when you need them:
+    m1 guide add            before you save: what to write, and the options
+    m1 guide dates          for what is true only on some days, or repeats
+    m1 guide <command>      how any other command works

@@ -1,0 +1,10 @@
+NAME
+    m1 show - one memory, with its details and references
+
+    m1 show k3f9x2
+
+OUTPUT
+    One field per line, then the fact and the details.
+
+    applies     what its dates mean today
+    REFERENCES  the current fact of each [[id]] in the text

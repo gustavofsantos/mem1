@@ -1,0 +1,8 @@
+NAME
+    m1 delete - remove a memory; prints its id
+
+    m1 delete k3f9x2
+
+    It leaves every search, and no command brings it back. If the memory is
+    only outdated, edit it instead. If it ended, set its last day with
+    --until. See: m1 guide dates
