@@ -35,7 +35,10 @@ type view interface {
 	title() string
 	// load returns a command that reads again what the view shows.
 	load() tea.Cmd
-	update(tea.KeyPressMsg) tea.Cmd
+	// update handles a key. What the app has to do is the message: it happens
+	// before the next key, which may be there already. The command is for the
+	// background.
+	update(tea.KeyPressMsg) (tea.Msg, tea.Cmd)
 	render(width, height int, th theme) string
 	keys() []key
 }
@@ -67,10 +70,30 @@ type (
 		id    string // the new or edited memory
 		err   error
 	}
-	restored struct{ err error }
+	restored struct {
+		id  string
+		err error
+	}
 )
 
-func send(msg tea.Msg) tea.Cmd { return func() tea.Msg { return msg } }
+// loads keeps the loads of one view in order: they run at the same time, and
+// an older one that ends later must not bring back what it read.
+type loads struct{ started, applied int }
+
+// run reads in the background and then applies what read returned.
+func (l *loads) run(read func() (apply func())) tea.Cmd {
+	l.started++
+	n := l.started
+	return func() tea.Msg {
+		apply := read()
+		return loaded{func() {
+			if n > l.applied {
+				l.applied = n
+				apply()
+			}
+		}}
+	}
+}
 
 type app struct {
 	client        *client.Client
@@ -79,6 +102,7 @@ type app struct {
 	width, height int
 	theme         theme
 	undo          string // id of the last deletion, while it can be undone
+	busy          bool   // a draft or a deletion is not finished, one at a time
 	notice        string // why the last action failed, until the next key
 }
 
@@ -117,8 +141,13 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, msg.view.load()
 
 	case remove:
+		if a.busy || msg.id == a.undo {
+			return a, nil // the key was pressed twice
+		}
+		a.busy = true
 		return a, func() tea.Msg { return removed{msg.id, a.client.Delete(msg.id)} }
 	case removed:
+		a.busy = false
 		if msg.err != nil {
 			a.notice = msg.err.Error()
 			return a, nil
@@ -130,21 +159,27 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, a.top().load()
 	case restored:
 		if msg.err != nil {
-			a.notice = msg.err.Error()
+			a.notice, a.undo = msg.err.Error(), msg.id // it can be tried again
 		}
 		return a, a.top().load()
 
 	case edit:
+		if a.busy {
+			return a, nil
+		}
 		a.undo = ""
 		cmd, err := msg.draft.open(filepath.Join(a.dir, "drafts"))
 		if err != nil {
 			a.notice = err.Error()
 			return a, nil
 		}
+		a.busy = true
 		return a, tea.ExecProcess(cmd, func(err error) tea.Msg { return edited{msg.draft, err} })
 	case edited:
+		a.busy = false
 		if msg.err != nil && !isExit(msg.err) {
-			a.notice = msg.err.Error()
+			msg.draft.finished(false) // a draft nobody saw must not come back
+			a.notice = "the editor did not open; set $EDITOR to one that is installed (" + msg.err.Error() + ")"
 			return a, nil
 		}
 		if !msg.draft.finished(msg.err == nil) {
@@ -152,8 +187,12 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, a.save(msg.draft)
 	case retry:
+		if a.busy {
+			return a, nil
+		}
 		return a, a.save(msg.draft)
 	case saved:
+		a.busy = false
 		_, onProblem := a.top().(*problemView)
 		if msg.err != nil {
 			if onProblem {
@@ -185,11 +224,16 @@ func (a *app) press(msg tea.KeyPressMsg) tea.Cmd {
 	case "ctrl+z":
 		if id := a.undo; id != "" {
 			a.undo = ""
-			return func() tea.Msg { return restored{a.client.Restore(id)} }
+			return func() tea.Msg { return restored{id, a.client.Restore(id)} }
 		}
 		return nil
 	}
-	return a.top().update(msg)
+	act, cmd := a.top().update(msg)
+	if act == nil {
+		return cmd
+	}
+	_, next := a.Update(act)
+	return tea.Batch(cmd, next)
 }
 
 func (a *app) pop() tea.Cmd {
@@ -201,6 +245,7 @@ func (a *app) pop() tea.Cmd {
 }
 
 func (a *app) save(d draft) tea.Cmd {
+	a.busy = true
 	return func() tea.Msg {
 		id, err := d.save(a.client)
 		return saved{d, id, err}
@@ -212,23 +257,36 @@ func (a *app) View() tea.View {
 	v.AltScreen = true
 	const chrome = 5 // header, rule, blank, blank, footer
 	if a.width < 20 || a.height <= chrome {
+		v.SetContent(ansi.Truncate("too small", a.width, ""))
 		return v
 	}
 	width := min(a.width, maxWidth)
 	th := a.theme
+	// What went wrong is shown whole, as far as there is room for it.
+	var notice []string
+	if a.notice != "" {
+		notice = wrap(a.notice, width-2*len(margin))
+		notice = notice[:min(len(notice), a.height-chrome)]
+	}
 	lines := []string{
 		margin + a.header(width-2*len(margin)),
 		th.line.Render(strings.Repeat("─", width)),
 		"",
 	}
-	height := a.height - chrome
+	height := a.height - chrome - max(0, len(notice)-1)
 	body := strings.Split(a.top().render(width, height, th), "\n")
 	body = body[:min(len(body), height)]
 	lines = append(lines, body...)
 	for range height - len(body) {
 		lines = append(lines, "")
 	}
-	lines = append(lines, "", margin+a.footer(width-2*len(margin)))
+	lines = append(lines, "")
+	for _, line := range notice {
+		lines = append(lines, margin+th.bad.Render(line))
+	}
+	if notice == nil {
+		lines = append(lines, margin+a.footer(width-2*len(margin)))
+	}
 
 	left := strings.Repeat(" ", (a.width-width)/2)
 	v.SetContent(left + strings.Join(lines, "\n"+left))
@@ -242,7 +300,7 @@ func (a *app) header(width int) string {
 	separator := " " + iconNext + " "
 	var crumbs []string
 	for _, v := range a.stack {
-		crumbs = append(crumbs, ansi.Truncate(v.title(), maxCrumb, "…"))
+		crumbs = append(crumbs, ansi.Truncate(strings.Map(visible, v.title()), maxCrumb, "…"))
 	}
 	hidden := 0
 	plain := func() string {
@@ -260,9 +318,6 @@ func (a *app) header(width int) string {
 }
 
 func (a *app) footer(width int) string {
-	if a.notice != "" {
-		return ansi.Truncate(a.theme.bad.Render(strings.ReplaceAll(a.notice, "\n", " ")), width, "…")
-	}
 	keys := a.top().keys()
 	if a.undo != "" {
 		keys = append(keys, key{"ctrl+z", "undo"})
