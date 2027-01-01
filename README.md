@@ -47,6 +47,9 @@ While a memory is open there, agents cannot change or delete it.
 
 Colors come from your terminal theme.
 
+Two manuals explain everything step by step: [the interface](docs/tui.md) and
+[the command line](docs/cli.md).
+
 ## For agents
 
 Agents learn m1 a little at a time, to spend few tokens. `m1 guide` is one
