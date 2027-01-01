@@ -25,6 +25,9 @@ const (
 	// callTimeout is far above what any request takes; it only ends the wait
 	// for a daemon that is stuck.
 	callTimeout = 30 * time.Second
+	// maxRestarts is how many times to start again a daemon that ends without
+	// saying why, as one does when it is killed.
+	maxRestarts = 5
 )
 
 // Client is a connection to the daemon that serves one directory.
@@ -55,6 +58,7 @@ func (c *Client) ensure(build string) error {
 	defer cancel()
 	var exited chan error // not nil once a daemon was started
 	logged := c.logSize()
+	restarts := 0
 	for {
 		var health api.Health
 		err := c.send(ctx, "GET", "/health", nil, &health)
@@ -78,6 +82,11 @@ func (c *Client) ensure(build string) error {
 			}
 			if reason := c.logSince(logged); reason != "" {
 				return fmt.Errorf("the daemon did not start: %s", reason)
+			}
+			if restarts < maxRestarts {
+				restarts++
+				exited = nil
+				continue
 			}
 			return fmt.Errorf("the daemon did not start: %w, and nothing in %s says why", err, api.Log(c.dir))
 		case <-time.After(20 * time.Millisecond):
