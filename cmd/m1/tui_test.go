@@ -49,6 +49,14 @@ func (m mem1) open(width, height int, env ...string) ui {
 	return u
 }
 
+// enter opens the selected memory, once the list has it: the first screen is
+// there before the memories are.
+func (u ui) enter() {
+	u.m.t.Helper()
+	u.wait("enter open")
+	u.press("enter")
+}
+
 func (u ui) next(text string) {
 	u.m.t.Helper()
 	if err := os.WriteFile(filepath.Join(u.m.dir, "next"), []byte(text), 0o600); err != nil {
@@ -119,7 +127,7 @@ func TestInterfaceReachesAllTheText(t *testing.T) {
 	}
 	m.ok("A tall memory\n\n"+details.String(), "add")
 	u := m.open(80, 24)
-	u.press("enter")
+	u.enter()
 	u.wait("down more")
 	for range 60 {
 		u.press("down")
@@ -163,6 +171,7 @@ func TestInterfaceOutlivesTheDaemon(t *testing.T) {
 	m := setup(t)
 	m.ok("one", "add")
 	u := m.open(80, 24)
+	u.wait("enter open")
 	m.killDaemon()
 	u.press("enter")
 	u.wait("d delete")
@@ -181,7 +190,7 @@ func TestInterfaceEditsOneDraftAtATime(t *testing.T) {
 	if out := m.ok("", "find"); strings.Count(out, "written once") != 1 {
 		t.Errorf("saved more than once:\n%s", out)
 	}
-	u.press("enter")
+	u.enter()
 	u.wait("d delete")
 	u.press("d", "d")
 	u.wait("ctrl+z undo")
@@ -191,7 +200,7 @@ func TestInterfaceWithoutAnEditor(t *testing.T) {
 	m := setup(t)
 	id := m.ok("one", "add")
 	u := m.open(80, 24, "EDITOR=/nowhere/vi")
-	u.press("enter")
+	u.enter()
 	u.wait("e edit")
 	u.press("e")
 	u.wait("set $EDITOR")
@@ -206,7 +215,7 @@ func TestInterfaceKeepsARefusedUndo(t *testing.T) {
 		m.ok(fmt.Sprintf("critical %d", i), "add", "--importance", "critical")
 	}
 	u := m.open(80, 24)
-	u.press("enter")
+	u.enter()
 	u.wait("d delete")
 	u.press("d")
 	u.wait("ctrl+z undo")

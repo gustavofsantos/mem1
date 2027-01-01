@@ -1,9 +1,9 @@
 name: CI
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
+    tags: ["v*"]
   pull_request:
-  workflow_call: # release.yml runs it first
 permissions:
   contents: read
 jobs:
@@ -26,3 +26,13 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: GOOS=windows go build -o /dev/null ./cmd/m1
+
+  # What passed and is in main becomes a nightly; a version tag, a draft release.
+  release:
+    needs: test
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/release.yml

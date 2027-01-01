@@ -20,6 +20,10 @@ Go 1.27 or newer: `go install github.com/gustavofsantos/mem1/cmd/m1@latest`.
 `gh attestation verify <archive> -R gustavofsantos/mem1` proves that an archive
 was built from this repository.
 
+To try what comes next, use `brew install --HEAD gustavofsantos/tap/mem1`, or the
+newest archive marked as a nightly in the releases. If it changes `mem1.db`, the
+last release no longer opens it, but [a copy from before](#privacy) stays there.
+
 The interface uses [Nerd Font](https://www.nerdfonts.com) icons.
 
 The command is `m1`. It was `mem1` before: your memories stay where they are,
