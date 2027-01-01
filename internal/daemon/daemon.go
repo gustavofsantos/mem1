@@ -71,7 +71,7 @@ func Run(dir string, idle time.Duration) error {
 		return err
 	}
 
-	d := &daemon{dir: dir, store: st, build: api.Build(), stop: make(chan struct{}), watchers: map[chan struct{}]bool{}}
+	d := &daemon{dir: dir, store: st, build: api.Build(), stop: make(chan struct{}), watchers: map[chan struct{}]bool{}, editing: map[string]int{}}
 	srv := &http.Server{Handler: d.handler()}
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -138,6 +138,7 @@ type daemon struct {
 	active   int // requests in progress, watchers included
 	lastSeen time.Time
 	watchers map[chan struct{}]bool
+	editing  map[string]int // how many editors a person has open on each memory
 }
 
 func (d *daemon) idleFor() time.Duration {
@@ -195,15 +196,24 @@ func (d *daemon) handler() http.Handler {
 		if err != nil {
 			return nil, err
 		}
+		if err := d.free(r.PathValue("id"), in.Author); err != nil {
+			return nil, err
+		}
 		return d.store.Edit(r.PathValue("id"), in.Author, in.Change, in.Revision)
 	})
-	write("DELETE /memories/{id}", func(r *http.Request) (any, error) { return nil, d.store.Delete(r.PathValue("id")) })
+	write("DELETE /memories/{id}", func(r *http.Request) (any, error) {
+		if err := d.free(r.PathValue("id"), r.URL.Query().Get("author")); err != nil {
+			return nil, err
+		}
+		return nil, d.store.Delete(r.PathValue("id"))
+	})
 	write("POST /memories/{id}/restore", func(r *http.Request) (any, error) { return nil, d.store.Restore(r.PathValue("id")) })
 	read("POST /shutdown", func(*http.Request) (any, error) {
 		d.stopOnce.Do(func() { close(d.stop) })
 		return nil, nil
 	})
 	mux.HandleFunc("GET /changes", d.watch)
+	mux.HandleFunc("POST /memories/{id}/lock", d.lock)
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		d.count(1)
@@ -238,6 +248,40 @@ func (d *daemon) watch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+// lock keeps agents from changing a memory while a person edits it. It lasts as
+// long as the connection, so an editor that crashes leaves no lock behind.
+func (d *daemon) lock(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	add := func(n int) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.editing[id] += n; d.editing[id] == 0 {
+			delete(d.editing, id)
+		}
+	}
+	add(1)
+	defer add(-1)
+	// The line tells the client that the lock is there.
+	if _, err := w.Write([]byte("\n")); err != nil || http.NewResponseController(w).Flush() != nil {
+		return
+	}
+	select {
+	case <-r.Context().Done():
+	case <-d.stop:
+	}
+}
+
+// free refuses a change by an agent to a memory that a person is editing. The
+// author is a hint, not proof: this avoids accidents, it does not authorize.
+func (d *daemon) free(id, author string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if author == memory.Me || d.editing[id] == 0 {
+		return nil
+	}
+	return memory.Errorf("a person is editing the memory %s. Nothing was changed.\nTell them what you would change, or try again later.", id)
 }
 
 func (d *daemon) changed() {

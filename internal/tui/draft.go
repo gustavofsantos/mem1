@@ -182,6 +182,7 @@ func (d draft) save(c *client.Client) (string, error) {
 // Edit changes one memory in the person's editor, outside the interface. What
 // is not saved stays as a draft, which the interface opens too.
 func Edit(c *client.Client, dir, id string) error {
+	defer c.Lock(id)()
 	m, err := c.Get(id)
 	if err != nil {
 		return err

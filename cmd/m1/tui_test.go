@@ -266,8 +266,17 @@ func TestEditInTheEditor(t *testing.T) {
 	edit(true, id)
 	contains(t, m.ok("", "show", id), "revision: 3", ref+" · other")
 
-	// An agent writes while the editor is open.
-	editor(`sed 's/^two/mine/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"; AI_AGENT=x '` + os.Args[0] + `' edit set ` + id + ` --importance normal`)
+	// An agent cannot write while the editor is open.
+	editor(`AI_AGENT=x '` + os.Args[0] + `' edit set ` + id + ` --importance normal 2> '` + m.dir + `/refused'; AI_AGENT=x '` + os.Args[0] + `' delete ` + id + ` 2>> '` + m.dir + `/refused'`)
+	edit(true, id)
+	refused, _ := os.ReadFile(filepath.Join(m.dir, "refused"))
+	if n := strings.Count(string(refused), "a person is editing the memory "+id); n != 2 {
+		t.Errorf("refused %d of 2 changes:\n%s", n, refused)
+	}
+	contains(t, m.ok("", "show", id), "revision: 3")
+
+	// The person can, from another terminal.
+	editor(`sed 's/^two/mine/' "$1" > "$1.new"; cat "$1.new" > "$1"; rm "$1.new"; '` + os.Args[0] + `' edit set ` + id + ` --importance normal`)
 	edit(false, "changed while you were editing")
 	contains(t, m.ok("", "show", id), "revision: 4", "two")
 	editor(`touch "$1"`)
@@ -279,9 +288,48 @@ func TestEditInTheEditor(t *testing.T) {
 		t.Errorf("%v, %d drafts", err, drafts())
 	}
 	contains(t, out, "Set $EDITOR")
-	if out, err := m.edit(id, "AI_AGENT=x"); err == nil || !strings.Contains(out, "m1 edit set "+id+" --text") {
+	if out, err := m.edit(id, "AI_AGENT=x"); err == nil || !strings.Contains(out, "m1 edit set "+id+" --revision N --text") {
 		t.Errorf("an agent got an editor: %v\n%s", err, out)
 	}
+}
+
+func TestInterfaceKeepsAgentsOut(t *testing.T) {
+	m := setup(t, "AI_AGENT=x")
+	id := m.ok("one", "add")
+	u := m.open(80, 24)
+	// This editor stays open until there is a file.
+	script := "#!/bin/sh\ntouch '" + m.dir + "/editing'\nwhile [ ! -f '" + m.dir + "/close' ]; do sleep 0.02; done\n"
+	if err := os.WriteFile(filepath.Join(m.dir, "editor"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	u.enter()
+	u.wait("e edit")
+	u.press("e")
+	until := func(what string, done func() bool) {
+		t.Helper()
+		for range 500 {
+			if done() {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal(what)
+	}
+	until("the editor did not open", func() bool { _, err := os.Stat(filepath.Join(m.dir, "editing")); return err == nil })
+	m.fails("a person is editing", "", "edit", "set", id, "--importance", "high")
+	m.ok("another", "add")
+
+	// The lock comes back with the daemon.
+	m.killDaemon()
+	until("no lock after the daemon ended", func() bool {
+		out, err := m.exec("", "edit", "set", id, "--importance", "normal") // changes nothing
+		return err != nil && strings.Contains(out, "a person is editing")
+	})
+
+	if err := os.WriteFile(filepath.Join(m.dir, "close"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	until("the lock outlived the editor", func() bool { _, err := m.exec("", "edit", "set", id, "--importance", "high"); return err == nil })
 }
 
 func TestInterfaceKeepsARefusedUndo(t *testing.T) {
@@ -366,7 +414,7 @@ func stress(t *testing.T, seed uint64) {
 				c.Add("agent", memory.Change{Fact: &fact}) // it may break a rule
 			}
 			if found, err := c.Find("", 50); err == nil && len(found) > 3 {
-				c.Delete(found[rnd.IntN(len(found))].ID)
+				c.Delete(found[rnd.IntN(len(found))].ID, "agent")
 			}
 		default:
 			step = "kill the daemon"

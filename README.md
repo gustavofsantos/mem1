@@ -39,6 +39,7 @@ Writing opens your editor: `$VISUAL`, `$EDITOR`, or else Neovim if it is
 installed. Save and quit to keep the memory. Quit without saving, or with
 `:cq`, and nothing changes; what you had saved to the file is there next time.
 `m1 edit <id>` opens one memory in your editor without the interface.
+While a memory is open there, agents cannot change or delete it.
 
 Colors come from your terminal theme.
 
@@ -78,7 +79,8 @@ m1 show <id>            one memory, with its details and references
 m1 add [options]        save a memory, read from stdin; prints its id
 m1 edit <id>            change a memory in your editor
 m1 edit set <id> [options]
-                        replace what the options give; --text reads stdin
+                        replace what the options give; --text reads stdin and
+                        needs --revision, the number that m1 show prints
 m1 edit add <id> --ref <id>
 m1 edit remove <id> --ref <id>
                         change the set of references

@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gustavofsantos/mem1/internal/api"
@@ -28,6 +29,8 @@ const (
 	// maxRestarts is how many times to start again a daemon that ends without
 	// saying why, as one does when it is killed.
 	maxRestarts = 5
+	// lockTimeout is how long a person waits for the editor to open.
+	lockTimeout = time.Second
 )
 
 // Client is a connection to the daemon that serves one directory.
@@ -184,8 +187,23 @@ func (c *Client) Edit(id, author string, change memory.Change, revision int) (me
 }
 
 // Delete hides a memory.
-func (c *Client) Delete(id string) error {
-	return c.call("DELETE", "/memories/"+url.PathEscape(id), nil, nil)
+func (c *Client) Delete(id, author string) error {
+	return c.call("DELETE", "/memories/"+url.PathEscape(id)+"?author="+url.QueryEscape(author), nil, nil)
+}
+
+// Lock keeps agents from changing a memory until release is called or this
+// process ends. Without a daemon that answers soon, the person can still edit:
+// the revision then tells whether the memory changed.
+func (c *Client) Lock(id string) (release func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	held := make(chan struct{})
+	var once sync.Once
+	go c.follow(ctx, "POST", "/memories/"+url.PathEscape(id)+"/lock", func() { once.Do(func() { close(held) }) })
+	select {
+	case <-held:
+	case <-time.After(lockTimeout):
+	}
+	return cancel
 }
 
 // Restore undoes Delete.
@@ -224,12 +242,17 @@ func (c *Client) Tags() ([]memory.Tag, error) {
 	return out, err
 }
 
-// Watch calls changed after every write, until ctx ends. It reconnects, and
-// restarts the daemon, as needed.
+// Watch calls changed after every write, until ctx ends.
 func (c *Client) Watch(ctx context.Context, changed func()) {
+	c.follow(ctx, "GET", "/changes", changed)
+}
+
+// follow calls line for each line of an answer that does not end, until ctx
+// does. It reconnects, and restarts the daemon, as needed.
+func (c *Client) follow(ctx context.Context, method, path string, line func()) {
 	for ctx.Err() == nil {
 		if c.ensure("") == nil {
-			c.watch(ctx, changed)
+			c.stream(ctx, method, path, line)
 		}
 		select {
 		case <-ctx.Done():
@@ -238,8 +261,8 @@ func (c *Client) Watch(ctx context.Context, changed func()) {
 	}
 }
 
-func (c *Client) watch(ctx context.Context, changed func()) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://mem1/changes", nil)
+func (c *Client) stream(ctx context.Context, method, path string, line func()) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://mem1"+path, nil)
 	if err != nil {
 		return
 	}
@@ -249,7 +272,7 @@ func (c *Client) watch(ctx context.Context, changed func()) {
 	}
 	defer res.Body.Close()
 	for lines := bufio.NewScanner(res.Body); lines.Scan(); {
-		changed()
+		line()
 	}
 }
 

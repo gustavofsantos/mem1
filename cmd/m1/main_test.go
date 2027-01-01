@@ -105,7 +105,7 @@ func TestCommands(t *testing.T) {
 	contains(t, m.ok("", "show", "("+doc+")"), "REFERENCES\n"+id+" · Keep")
 	contains(t, m.ok("", "find", "#"), "#docs 1", "#docs/retry 1")
 	contains(t, m.ok("", "find", "second"), "RESULTS\n"+id+" · Keep", "[more]")
-	m.ok("Changed", "edit", "set", id, "--text")
+	m.ok("Changed", "edit", "set", id, "--text", "--revision", "1")
 	contains(t, m.ok("", "find"), "LATEST\n"+id+" · Changed", doc+" · high · See [[zzzzzz]]")
 
 	m.ok("", "delete", id)
@@ -131,7 +131,7 @@ func TestOptions(t *testing.T) {
 	}
 
 	// An edit keeps what it does not mention.
-	m.ok("Freeze: no changes", "edit", "set", "--text", id)
+	m.ok("Freeze: no changes", "edit", "set", "--text", "--revision=1", id)
 	contains(t, m.ok("", "show", id), "importance: critical", "until: 9000-01-15", "Freeze: no changes")
 	m.ok("not read", "edit", "set", "--importance", "normal", id, "--until", "none", "--rrule", "FREQ=WEEKLY;BYDAY=FR")
 	out = m.ok("", "show", id)
@@ -144,7 +144,10 @@ func TestOptions(t *testing.T) {
 	m.fails("not \"soon\"", "x", "add", "--from", "soon")
 	m.fails("FREQ=MONTHLY;BYMONTHDAY=12", "x", "add", "--rrule", "monthly")
 	m.fails("m1 guide add", "x", "add", "--priority", "1")
-	m.fails("stdin is empty", "", "edit", "set", id, "--text")
+	m.fails("stdin is empty", "", "edit", "set", id, "--text", "--revision", "3")
+	m.fails("--revision N", "x", "edit", "set", id, "--text")
+	m.fails("is now at revision 3", "x", "edit", "set", id, "--text", "--revision", "2")
+	m.fails("the number that m1 show prints", "x", "edit", "set", id, "--text", "--revision", "N")
 }
 
 func TestReferences(t *testing.T) {
@@ -181,9 +184,9 @@ func TestReferences(t *testing.T) {
 func TestErrorsTeach(t *testing.T) {
 	m := setup(t)
 	m.fails("m1 add <<'EOF'", "", "add", "some text")
-	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "", "edit", "k3f9x2", "some text")
-	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "text", "edit", "k3f9x2")
-	m.fails("m1 edit set k3f9x2 --text <<'EOF'", "", "edit", "set", "k3f9x2", "--text", "some text")
+	m.fails("m1 edit set k3f9x2 --revision N --text <<'EOF'", "", "edit", "k3f9x2", "some text")
+	m.fails("m1 edit set k3f9x2 --revision N --text <<'EOF'", "text", "edit", "k3f9x2")
+	m.fails("m1 edit set k3f9x2 --revision N --text <<'EOF'", "", "edit", "set", "k3f9x2", "--text", "some text")
 	m.fails("come after set, add or remove", "", "edit", "k3f9x2", "--importance", "high")
 	m.fails("stdin is empty", "", "add")
 	m.fails("fact is missing", "\u200b", "add")
