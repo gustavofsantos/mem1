@@ -9,7 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 const margin = "  "
@@ -17,9 +17,10 @@ const margin = "  "
 // row is one thing that can be selected.
 type row struct {
 	id          string
-	left, right string // line above the body; none when both are empty
-	note        string // replaces right while the row is selected
-	icon        string // hangs to the left of the body
+	level       memory.Importance // stands out at the start of the line above
+	left, right string            // line above the body; none when both are empty
+	icon        string            // hangs to the left of the body
+	title       string            // in bold, above the body
 	body        string
 	attached    bool // belongs to the row above, with no space between
 	quiet       bool // one line of a dense list, such as the tags
@@ -51,7 +52,7 @@ func (r *rows) set(items []row) {
 
 func (r *rows) selectID(id string) bool {
 	r.cursor = max(0, min(r.cursor, len(r.items)-1))
-	// A thread can hold the same id twice, as a post and as a quote.
+	// The same id can be there twice: as the memory and as its reference.
 	if cur := r.current(); cur != nil && cur.id == id {
 		return true
 	}
@@ -107,38 +108,48 @@ func (r *rows) render(width, height int, th theme) string {
 
 func (r row) render(width int, th theme, selected bool, words []string) []string {
 	style := func(s lipgloss.Style) lipgloss.Style { return s }
-	right := r.right
 	if selected {
 		style = th.selected
-		if r.note != "" {
-			right = r.note
-		}
 	}
 	inner := width - 2*len(margin)
 	pad := func(n int) string { return style(th.text).Render(strings.Repeat(" ", max(0, n))) }
 	line := func(s string) string { return pad(len(margin)) + s + pad(width-len(margin)-ansi.StringWidth(s)) }
 
 	if r.quiet {
-		gap := inner - ansi.StringWidth(r.body) - ansi.StringWidth(right)
-		return []string{line(style(th.text).Render(r.body) + pad(gap) + style(th.dim).Render(right))}
+		gap := inner - ansi.StringWidth(r.body) - ansi.StringWidth(r.right)
+		return []string{line(style(th.text).Render(r.body) + pad(gap) + style(th.dim).Render(r.right))}
 	}
 	var out []string
-	if r.left != "" || right != "" {
-		gap := inner - ansi.StringWidth(r.left) - ansi.StringWidth(right)
-		out = append(out, line(style(th.dim).Render(r.left)+pad(gap)+style(th.dim).Render(right)))
+	if r.left != "" || r.right != "" {
+		level := ""
+		switch r.level {
+		case memory.Critical:
+			level = style(th.bad.Bold(true)).Render("critical") + pad(2)
+		case memory.High:
+			level = style(th.accent).Render("high") + pad(2)
+		}
+		gap := inner - ansi.StringWidth(level) - ansi.StringWidth(r.left) - ansi.StringWidth(r.right)
+		out = append(out, line(level+style(th.dim).Render(r.left)+pad(gap)+style(th.dim).Render(r.right)))
 	}
 	hang := ""
 	if r.icon != "" {
 		hang = r.icon + " "
 	}
 	hangWidth := ansi.StringWidth(hang)
-	for i, text := range wrap(r.body, inner-hangWidth) {
-		lead := pad(hangWidth)
-		if i == 0 {
-			lead = style(th.dim).Render(hang)
+	write := func(text string, font lipgloss.Style) {
+		for _, text := range wrap(text, inner-hangWidth) {
+			out = append(out, line(style(th.dim).Render(hang)+paint(text, font, style(th.dim), style(th.accent), words)))
+			hang = strings.Repeat(" ", hangWidth)
 		}
-		out = append(out, line(lead+paint(text, style(th.text), style(th.dim), style(th.accent), words)))
 	}
+	if r.title != "" {
+		write(r.title, style(th.text).Bold(true))
+		if r.body == "" {
+			return out
+		}
+		out = append(out, line(""))
+	}
+	write(r.body, style(th.text))
 	return out
 }
 
@@ -157,10 +168,10 @@ func paint(line string, text, dim, accent lipgloss.Style, words []string) string
 		style    lipgloss.Style
 	}
 	var spans []span
-	for _, s := range post.TagSpans(line) {
+	for _, s := range memory.TagSpans(line) {
 		spans = append(spans, span{s[0], s[1], dim})
 	}
-	for _, m := range refRE.FindAllStringIndex(line, -1) {
+	for _, m := range memory.RefSpans(line) {
 		spans = append(spans, span{m[0], m[1], dim})
 	}
 	for _, w := range words {
@@ -187,8 +198,6 @@ func paint(line string, text, dim, accent lipgloss.Style, words []string) string
 	return b.String()
 }
 
-var refRE = regexp.MustCompile(`!?\[\[[0-9a-z]{6}\]\]`)
-
 // when writes a time as briefly as it stays clear.
 func when(t, now time.Time) string {
 	t, now = t.Local(), now.Local()
@@ -204,11 +213,15 @@ func when(t, now time.Time) string {
 	return t.Format(time.DateOnly)
 }
 
-// byline says when a post was written and marks the ones from agents.
-func byline(p post.Post) string {
-	s := when(p.CreatedAt, time.Now())
-	if p.Author != post.Me {
+// byline says when a memory applies and when it was written, and marks the
+// ones from agents.
+func byline(m memory.Memory) string {
+	s := when(m.RevisedAt, time.Now())
+	if m.Author != memory.Me {
 		s += " " + iconAgent
+	}
+	if label := m.Label(memory.Today()); label != "" {
+		s = label + "  " + s
 	}
 	return s
 }

@@ -9,16 +9,18 @@ import (
 
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/gustavofsantos/mem1/internal/api"
 	"github.com/gustavofsantos/mem1/internal/client"
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-// maxThreads is how far back a list goes; find reaches the rest.
-const maxThreads = 200
+// maxListed is how far back a list goes; find reaches the rest.
+const maxListed = 200
 
-// listView shows recent threads, all of them or the ones under a tag.
+// listView shows the latest memories, all of them or the ones under a tag.
+// Without a tag, what matters today comes first.
 type listView struct {
 	client *client.Client
 	tag    string
@@ -41,9 +43,17 @@ func (v *listView) load() tea.Cmd {
 		query = "#" + v.tag
 	}
 	return func() tea.Msg {
-		results, err := v.client.Find(query, maxThreads)
+		found, err := v.client.Find(query, maxListed)
+		if v.tag == "" && err == nil {
+			var n memory.Notices
+			n, err = v.client.Notices()
+			first := slices.Concat(n.Critical, n.Dates)
+			found = append(first, slices.DeleteFunc(found, func(m memory.Memory) bool {
+				return slices.ContainsFunc(first, func(f memory.Memory) bool { return f.ID == m.ID })
+			})...)
+		}
 		return loaded{func() {
-			v.rows.set(resultRows(results))
+			v.rows.set(memoryRows(found))
 			v.empty = "Nothing here yet."
 			if err != nil {
 				v.empty = err.Error()
@@ -61,11 +71,11 @@ func (v *listView) update(msg tea.KeyPressMsg) tea.Cmd {
 			return send(push{newFind(v.client)})
 		}
 	case "a":
-		text := ""
+		var c memory.Content
 		if v.tag != "" {
-			text = "\n\n#" + v.tag + "\n"
+			c.Fact = "#" + v.tag
 		}
-		return send(edit{draft{verb: "add", original: text}})
+		return send(edit{draft{verb: "add", original: template(c)}})
 	default:
 		v.rows.move(k)
 	}
@@ -90,28 +100,31 @@ func (v *listView) render(width, height int, th theme) string {
 	return v.rows.render(width, height, th)
 }
 
-// resultRows shows the post that matched, or the first one.
-func resultRows(results []post.Result) []row {
+func memoryRows(memories []memory.Memory) []row {
 	var items []row
-	for _, r := range results {
-		p := r.Root
-		if r.Match != nil {
-			p = *r.Match
-		}
-		item := row{id: p.ID, left: byline(p), body: p.Body}
-		if r.Posts > 1 {
-			item.right = fmt.Sprintf("%s %d", iconPosts, r.Posts)
+	for _, m := range memories {
+		item := row{id: m.ID, level: level(m), left: byline(m), body: m.Fact}
+		if m.Details != "" {
+			item.right = iconMore
 		}
 		items = append(items, item)
 	}
 	return items
 }
 
+// level returns the importance a memory still has.
+func level(m memory.Memory) memory.Importance {
+	if m.Ended(memory.Today()) {
+		return memory.Normal
+	}
+	return m.Importance
+}
+
 func openRow(c *client.Client, r *row) tea.Cmd {
 	if r == nil {
 		return nil
 	}
-	return send(push{newThread(c, r.id)})
+	return send(push{newMemory(c, r.id)})
 }
 
 // findView searches as the person types. A query that is only a tag lists
@@ -153,13 +166,13 @@ func (v *findView) load() tea.Cmd {
 		var words []string
 		var err error
 		if tags {
-			var all []post.Tag
+			var all []memory.Tag
 			all, err = v.client.Tags()
 			items = tagRows(all, part)
 		} else {
-			var results []post.Result
-			results, err = v.client.Find(query, maxThreads)
-			items, words = resultRows(results), strings.Fields(post.WithoutTags(query))
+			var found []memory.Memory
+			found, err = v.client.Find(query, maxListed)
+			items, words = memoryRows(found), strings.Fields(memory.WithoutTags(query))
 		}
 		return loaded{func() {
 			if query != v.input.Value() {
@@ -175,7 +188,7 @@ func (v *findView) load() tea.Cmd {
 }
 
 // tagRows indents subtags under their parent, which the daemon sends first.
-func tagRows(tags []post.Tag, part string) []row {
+func tagRows(tags []memory.Tag, part string) []row {
 	var items []row
 	shown := map[string]bool{}
 	for _, t := range tags {
@@ -187,7 +200,7 @@ func tagRows(tags []post.Tag, part string) []row {
 			name = strings.Repeat("  ", strings.Count(t.Name, "/")) + t.Name[i:]
 		}
 		shown[t.Name] = true
-		items = append(items, row{id: t.Name, body: name, right: fmt.Sprint(t.Threads), quiet: true})
+		items = append(items, row{id: t.Name, body: name, right: fmt.Sprint(t.Memories), quiet: true})
 	}
 	return items
 }
@@ -236,122 +249,78 @@ func (v *findView) render(width, height int, th theme) string {
 	return field + v.rows.render(width, height-2, th)
 }
 
-// threadView shows a whole thread. What a post quotes or links to is a row of
-// its own right below it, so that it can be opened.
-type threadView struct {
+// memoryView shows one memory. What it refers to are rows below it, so that
+// they can be opened.
+type memoryView struct {
 	client *client.Client
-	id     string // post to select when the thread opens
-	thread post.Thread
+	id     string
+	memory memory.Full
 	rows   rows
 	err    error
 }
 
-func newThread(c *client.Client, id string) *threadView {
-	return &threadView{client: c, id: id, rows: rows{want: id}}
+func newMemory(c *client.Client, id string) *memoryView { return &memoryView{client: c, id: id} }
+
+func (v *memoryView) title() string {
+	if v.memory.Fact == "" {
+		return v.id
+	}
+	return v.memory.Fact
 }
 
-func (v *threadView) title() string {
-	if len(v.thread.Posts) == 0 {
-		return "thread"
-	}
-	return strings.Join(strings.Fields(post.WithoutQuotes(v.thread.Posts[0].Body)), " ")
-}
-
-// first returns the id that names the thread.
-func (v *threadView) first() string {
-	if len(v.thread.Posts) == 0 {
-		return ""
-	}
-	return v.thread.Posts[0].ID
-}
-
-func (v *threadView) load() tea.Cmd {
-	// Any live post finds the thread, even if the one that opened it is gone.
-	ids := []string{v.id}
-	for _, p := range v.thread.Posts {
-		ids = append(ids, p.ID)
-	}
+func (v *memoryView) load() tea.Cmd {
 	return func() tea.Msg {
-		var thread post.Thread
-		var err error
-		for _, id := range ids {
-			if thread, err = v.client.Thread(id); err == nil {
-				break
-			}
-		}
+		m, err := v.client.Get(v.id)
 		return loaded{func() {
-			v.thread, v.err = thread, err
-			v.rows.set(threadRows(thread))
+			if v.err = err; err != nil {
+				v.rows.set(nil)
+				return
+			}
+			v.memory = m
+			items := []row{{id: m.ID, level: level(m.Memory), left: byline(m.Memory), right: m.ID, title: m.Fact, body: m.Details}}
+			for _, ref := range m.Refs {
+				fact := ref.Fact
+				if ref.Deleted {
+					fact += " (deleted)"
+				}
+				items = append(items, row{id: ref.ID, icon: iconLink, body: fact})
+			}
+			v.rows.set(items)
 		}}
 	}
 }
 
-func threadRows(t post.Thread) []row {
-	var items []row
-	for _, p := range t.Posts {
-		body := post.WithoutQuotes(p.Body)
-		items = append(items, row{id: p.ID, left: byline(p), note: p.ID, body: body})
-		for _, ref := range post.Refs(p.Body) {
-			item := row{id: ref.ID, icon: iconLink, body: ref.ID, attached: true}
-			if quoted := t.Quoted[ref.ID]; ref.Quote && len(quoted) > 0 {
-				item.icon, item.body = iconQuote, quoted[0].Body
-			}
-			items = append(items, item)
-		}
-	}
-	return items
-}
+// onRef reports whether a reference is selected, not the memory itself.
+func (v *memoryView) onRef() bool { return v.rows.cursor > 0 }
 
-// post returns the selected post, or nil when a reference is selected.
-func (v *threadView) post() *post.Post {
-	cur := v.rows.current()
-	if cur == nil || cur.attached {
-		return nil
-	}
-	for i := range v.thread.Posts {
-		if v.thread.Posts[i].ID == cur.id {
-			return &v.thread.Posts[i]
-		}
-	}
-	return nil
-}
-
-func (v *threadView) update(msg tea.KeyPressMsg) tea.Cmd {
+func (v *memoryView) update(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
-	if v.rows.move(k) {
+	if v.rows.move(k) || v.rows.current() == nil {
 		return nil
 	}
-	p := v.post()
-	if p == nil {
-		if k == "enter" {
-			return openRow(v.client, v.rows.current())
-		}
-		return nil
-	}
-	switch k {
-	case "r":
-		return send(edit{draft{verb: "reply", id: v.first()}})
-	case "q":
-		return send(edit{draft{verb: "quote", id: p.ID, original: "\n\n![[" + p.ID + "]]\n"}})
-	case "e":
-		return send(edit{draft{verb: "edit", id: p.ID, rev: p.Rev, original: p.Body + "\n"}})
-	case "d":
-		return send(remove{p.ID})
+	switch {
+	case v.onRef() && k == "enter":
+		return openRow(v.client, v.rows.current())
+	case v.onRef():
+	case k == "e":
+		return send(edit{draft{verb: "edit", id: v.id, revision: v.memory.Revision, original: template(v.memory.Content)}})
+	case k == "d":
+		return send(remove{v.id})
 	}
 	return nil
 }
 
-func (v *threadView) keys() []key {
-	if v.rows.current() == nil {
+func (v *memoryView) keys() []key {
+	switch {
+	case v.rows.current() == nil:
 		return nil
-	}
-	if v.post() == nil {
+	case v.onRef():
 		return []key{{"enter", "open"}}
 	}
-	return []key{{"r", "reply"}, {"q", "quote"}, {"e", "edit"}, {"d", "delete"}}
+	return []key{{"e", "edit"}, {"d", "delete"}}
 }
 
-func (v *threadView) render(width, height int, th theme) string {
+func (v *memoryView) render(width, height int, th theme) string {
 	if v.err != nil {
 		return margin + th.dim.Render(v.err.Error())
 	}
@@ -362,7 +331,7 @@ func (v *threadView) render(width, height int, th theme) string {
 type problemView struct {
 	draft   draft
 	err     error
-	current *post.Post // the version that an edit conflicts with
+	current *memory.Memory // the revision that an edit conflicts with
 }
 
 func newProblem(d draft, err error) *problemView {
@@ -370,7 +339,7 @@ func newProblem(d draft, err error) *problemView {
 	var failure *api.Error
 	if errors.As(err, &failure) && failure.Current != nil {
 		v.current = failure.Current
-		v.draft.rev = failure.Current.Rev // saving again is now a choice
+		v.draft.revision = failure.Current.Revision // saving again is now a choice
 	}
 	return v
 }
@@ -409,30 +378,33 @@ func (v *problemView) render(width, height int, th theme) string {
 	var out []string
 	write := func(s string) { out = append(out, margin+s) }
 	if v.current != nil {
-		saved := row{left: byline(*v.current), right: "changed while you were editing", body: v.current.Body}
+		m := *v.current
+		saved := row{level: level(m), left: byline(m), right: "changed while you were editing", title: m.Fact, body: m.Details}
 		out = append(out, saved.render(width, th, false, nil)...)
 		write("")
-		write(th.dim.Render("yours"))
+		write(th.dim.Render(strings.Join(append([]string{"yours"}, v.draft.set()...), "  ")))
 	}
 
-	parts := post.Parts(v.draft.text())
-	over := slices.ContainsFunc(parts, func(p string) bool { return post.Len(p) > post.MaxChars })
-	for i, part := range parts {
-		fits := fitting(part)
-		if over && fits == len(part) {
-			continue // only the posts to fix matter
+	fact, details := memory.Split(v.draft.text())
+	over := false
+	for _, part := range []struct {
+		text  string
+		limit int
+		font  lipgloss.Style
+	}{{fact, memory.MaxFact, th.text.Bold(true)}, {details, memory.MaxDetails, th.text}} {
+		if part.text == "" {
+			continue
 		}
-		if len(parts) > 1 {
-			write(th.dim.Render(fmt.Sprintf("post %d", i+1)))
+		fits := fitting(part.text, part.limit)
+		for _, line := range wrap(part.text[:fits], inner) {
+			write(paint(line, part.font, th.dim, th.accent, nil))
 		}
-		for _, line := range wrap(part[:fits], inner) {
-			write(paint(line, th.text, th.dim, th.accent, nil))
-		}
-		if fits < len(part) {
-			for _, line := range wrap(part[fits:], inner) {
+		if fits < len(part.text) {
+			over = true
+			for _, line := range wrap(part.text[fits:], inner) {
 				write(th.bad.Underline(true).Render(line))
 			}
-			write(th.bad.Render(fmt.Sprintf("%d over", post.Len(part)-post.MaxChars)))
+			write(th.bad.Render(fmt.Sprintf("%d over", memory.Len(part.text)-part.limit)))
 		}
 		write("")
 	}
@@ -444,12 +416,12 @@ func (v *problemView) render(width, height int, th theme) string {
 	return strings.Join(out, "\n")
 }
 
-// fitting returns how many bytes of body are within the limit.
-func fitting(body string) int {
-	if post.Len(body) <= post.MaxChars {
-		return len(body)
+// fitting returns how many bytes of text are within limit.
+func fitting(text string, limit int) int {
+	if memory.Len(text) <= limit {
+		return len(text)
 	}
-	runes := []rune(body)
-	n := sort.Search(len(runes), func(n int) bool { return post.Len(string(runes[:n])) > post.MaxChars })
+	runes := []rune(text)
+	n := sort.Search(len(runes), func(n int) bool { return memory.Len(string(runes[:n])) > limit })
 	return len(string(runes[:max(0, n-1)]))
 }

@@ -90,29 +90,61 @@ func contains(t *testing.T, out string, want ...string) {
 
 func TestCommands(t *testing.T) {
 	m := setup(t, "AI_AGENT=claude-code_2-1_agent")
-	id := m.ok("Keep `this` $HOME\n---\nsecond", "add")
-	doc := m.ok("See ![["+id+"]] #docs/retry", "add")
-	m.ok("third", "reply", id)
+	id := m.ok("Keep `this` $HOME #docs/retry\n\nsecond", "add")
+	doc := m.ok("See [["+id+"]]", "add", "--importance", "high")
 
-	contains(t, m.ok("", "show", id), "Keep `this` $HOME", "3/3", "claude-code")
-	contains(t, m.ok("", "show", "![["+doc+"]]"), "> second")
+	contains(t, m.ok("", "show", id), "id: "+id, "revision: 1", "author: claude-code", "importance: normal", "Keep `this` $HOME", "\n\nsecond")
+	contains(t, m.ok("", "show", "[["+doc+"]]"), "REFERENCES\n"+id+" · Keep")
 	contains(t, m.ok("", "find", "#"), "#docs 1", "#docs/retry 1")
-	contains(t, m.ok("", "find", "second"), id)
+	contains(t, m.ok("", "find", "second"), "RESULTS\n"+id+" · Keep", "[more]")
 	m.ok("Changed", "edit", id)
-	contains(t, m.ok("", "find"), "Changed", "3 posts")
+	contains(t, m.ok("", "find"), "LATEST\n"+id+" · Changed", doc+" · high · See")
 
-	m.fails("quoted by "+doc, "", "delete", id)
-	m.ok("", "delete", doc)
 	m.ok("", "delete", id)
+	contains(t, m.ok("", "show", doc), id+" · deleted · Changed")
+	m.ok("", "delete", doc)
 	contains(t, m.ok("", "find"), "Nothing here yet")
+}
+
+func TestOptions(t *testing.T) {
+	m := setup(t)
+	id := m.ok("Code freeze: no deploys", "add", "--importance=critical", "--from", "2020-01-01", "--until", "9000-01-15")
+	other := m.ok("Retry has a cap", "add")
+
+	// A critical memory is on top of any search, once.
+	line := "CRITICAL\n" + id + " · until 9000-01-15 · Code freeze"
+	out := m.ok("", "find", "retry")
+	contains(t, out, line, "RESULTS\n"+other)
+	contains(t, m.ok("", "find", "nothing like it"), line, "Nothing found")
+	contains(t, m.ok("", "find", "#"), line)
+	contains(t, m.ok("", "guide"), line)
+	if out := m.ok("", "find", "freeze"); strings.Count(out, id) != 1 {
+		t.Errorf("printed twice:\n%s", out)
+	}
+
+	// An edit keeps what it does not mention.
+	m.ok("Freeze: no changes", "edit", id)
+	contains(t, m.ok("", "show", id), "importance: critical", "until: 9000-01-15", "Freeze: no changes")
+	m.ok("", "edit", "--importance", "normal", id, "--until", "none", "--rrule", "FREQ=WEEKLY;BYDAY=FR")
+	out = m.ok("", "show", id)
+	contains(t, out, "revision: 3", "importance: normal", "from: 2020-01-01", "rrule: FREQ=WEEKLY;BYDAY=FR", "Freeze: no changes")
+	if strings.Contains(out, "until:") {
+		t.Errorf("until is still there:\n%s", out)
+	}
+
+	m.fails("normal, high or critical", "x", "add", "--importance", "urgent")
+	m.fails("not \"soon\"", "x", "add", "--from", "soon")
+	m.fails("FREQ=MONTHLY;BYMONTHDAY=12", "x", "add", "--rrule", "monthly")
+	m.fails("options of add are", "x", "add", "--priority", "1")
+	m.fails("<<'EOF'", "", "edit", id)
 }
 
 func TestErrorsTeach(t *testing.T) {
 	m := setup(t)
 	m.fails("mem1 add <<'EOF'", "", "add", "some text")
-	m.fails("mem1 reply k3f9x2 <<'EOF'", "", "reply", "k3f9x2", "some text")
-	m.fails("empty", "", "add")
-	m.fails("has 281 characters", strings.Repeat("x", 281), "add")
+	m.fails("mem1 edit k3f9x2 <<'EOF'", "", "edit", "k3f9x2", "some text")
+	m.fails("fact is missing", "", "add")
+	m.fails("the fact has 141 characters", strings.Repeat("x", 141), "add")
 	m.fails("mem1 find", "", "show", "zzzzzz")
 	m.fails("mem1 guide", "", "list")
 	m.fails("no options", "", "find", "--tag", "x")
@@ -121,12 +153,9 @@ func TestErrorsTeach(t *testing.T) {
 func TestGuideForAgents(t *testing.T) {
 	m := setup(t)
 	guide := m.ok("", "guide")
-	contains(t, guide, "mem1 find", "mem1 show", "mem1 add <<'EOF'", "mem1 reply", "mem1 edit", "mem1 delete")
+	contains(t, guide, "mem1 find", "mem1 show", "mem1 add <<'EOF'", "mem1 edit", "mem1 delete")
 	if m.ok("") != guide || m.ok("", "--help") != guide {
 		t.Error("mem1 and mem1 --help do not print the guide")
-	}
-	if _, err := os.Stat(filepath.Join(m.dir, "mem1.db")); err == nil {
-		t.Error("reading the guide started the daemon")
 	}
 }
 
@@ -141,7 +170,7 @@ func TestManyAgentsStartOneDaemon(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := m.ok("", "find", "#"); got != "#race 12" {
+	if got := m.ok("", "find", "#"); got != "TAGS\n#race 12" {
 		t.Errorf("tags = %q", got)
 	}
 }

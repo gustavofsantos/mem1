@@ -7,21 +7,21 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-// Write is the body of POST /posts and PUT /posts/{id}.
+// Write is the body of POST /memories and PUT /memories/{id}.
 type Write struct {
-	Text    string `json:"text"`
-	Author  string `json:"author"`
-	ReplyTo string `json:"reply_to,omitempty"` // POST only
-	Rev     int    `json:"rev,omitempty"`      // PUT only: fail if the post moved past it
+	memory.Change
+	Author string `json:"author"`
+	// Revision is for PUT only: fail if this is no longer the latest one.
+	Revision int `json:"revision,omitempty"`
 }
 
 // Error is the body of every response that is not 2xx.
 type Error struct {
-	Message string     `json:"error"`
-	Current *post.Post `json:"current,omitempty"` // what an edit conflicted with
+	Message string         `json:"error"`
+	Current *memory.Memory `json:"current,omitempty"` // what an edit conflicted with
 }
 
 func (e *Error) Error() string { return e.Message }

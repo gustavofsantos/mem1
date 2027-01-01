@@ -64,7 +64,7 @@ type (
 	}
 	saved struct {
 		draft draft
-		id    string // the new or edited post
+		id    string // the new or edited memory
 		err   error
 	}
 	restored struct{ err error }
@@ -124,7 +124,7 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 		a.undo = msg.id
-		if t, ok := a.top().(*threadView); ok && t.first() == msg.id {
+		if t, ok := a.top().(*memoryView); ok && t.id == msg.id {
 			return a, a.pop()
 		}
 		return a, a.top().load()
@@ -165,14 +165,8 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if onProblem {
 			a.stack = a.stack[:len(a.stack)-1]
 		}
-		if msg.draft.verb == "quote" {
-			return a, send(push{newThread(a.client, msg.id)})
-		}
 		// Keep what was just written in sight.
-		switch v := a.top().(type) {
-		case *listView:
-			v.rows.want = msg.id
-		case *threadView:
+		if v, ok := a.top().(*listView); ok {
 			v.rows.want = msg.id
 		}
 		return a, a.top().load()

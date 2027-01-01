@@ -1,24 +1,27 @@
 package tui
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/gustavofsantos/mem1/internal/api"
 	"github.com/gustavofsantos/mem1/internal/client"
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
 // draft is a text being written in the person's editor. It lives in a file
 // until the daemon accepts it, so nothing typed is ever lost.
 type draft struct {
-	verb     string // add, reply, quote or edit
-	id       string // the post it is about; empty for add
-	rev      int    // edit only: the revision that was on screen
+	verb     string // add or edit
+	id       string // edit only
+	revision int    // edit only: the one that was on screen
 	original string // what the editor opens with
 	path     string // set by open
 	opened   time.Time
@@ -38,9 +41,9 @@ func (d *draft) open(dir string) (*exec.Cmd, error) {
 		if d.verb == "edit" {
 			// An edit left unfinished still belongs to the revision it began from.
 			if old, _ := filepath.Glob(filepath.Join(dir, name+"-*.md")); len(old) > 0 {
-				fmt.Sscanf(strings.TrimPrefix(filepath.Base(old[0]), name+"-"), "%d.md", &d.rev)
+				fmt.Sscanf(strings.TrimPrefix(filepath.Base(old[0]), name+"-"), "%d.md", &d.revision)
 			}
-			name += fmt.Sprintf("-%d", d.rev)
+			name += fmt.Sprintf("-%d", d.revision)
 		}
 		d.path = filepath.Join(dir, name+".md")
 	}
@@ -80,17 +83,76 @@ func editor() ([]string, error) {
 	return nil, errors.New("no editor found; set $EDITOR")
 }
 
+// text returns what the person wrote, without the fields.
 func (d draft) text() string {
-	text, _ := os.ReadFile(d.path)
-	return strings.ReplaceAll(string(text), "\r\n", "\n")
+	text, _ := d.read()
+	return text
+}
+
+// fields are the lines at the end of a draft. They exist only here: agents
+// have options instead.
+var fields = []string{"Importance", "From", "Until", "RRule"}
+
+// template writes a memory the way read takes it.
+func template(c memory.Content) string {
+	values := []string{c.Importance.String(), c.From, c.Until, c.RRule}
+	text := c.Text() + "\n\n\n"
+	if c.Details != "" {
+		text = c.Text() + "\n\n"
+	}
+	for i, name := range fields {
+		text += strings.TrimSpace(name+": "+values[i]) + "\n"
+	}
+	return text
+}
+
+// read separates the text of a draft from its fields, whose names come in
+// lower case. A field that was removed has no value.
+func (d draft) read() (text string, values map[string]string) {
+	b, _ := os.ReadFile(d.path)
+	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
+	values = map[string]string{}
+	end := len(lines)
+	for ; end > 0; end-- {
+		name, value, ok := strings.Cut(strings.TrimSpace(lines[end-1]), ":")
+		if name == "" && !ok {
+			continue
+		}
+		if !ok || !slices.ContainsFunc(fields, func(f string) bool { return strings.EqualFold(f, name) }) {
+			break
+		}
+		values[strings.ToLower(name)] = strings.TrimSpace(value)
+	}
+	return strings.Join(lines[:end], "\n"), values
+}
+
+// set returns the fields that have a value, as written.
+func (d draft) set() []string {
+	_, values := d.read()
+	var set []string
+	for _, name := range fields {
+		if value := values[strings.ToLower(name)]; value != "" {
+			set = append(set, name+": "+value)
+		}
+	}
+	return set
+}
+
+// change returns what the draft sets, which is everything.
+func (d draft) change() (memory.Change, error) {
+	text, values := d.read()
+	fact, details := memory.Split(text)
+	importance, err := memory.ParseImportance(cmp.Or(values["importance"], "normal"))
+	from, until, rrule := values["from"], values["until"], values["rrule"]
+	return memory.Change{Fact: &fact, Details: &details, Importance: &importance, From: &from, Until: &until, RRule: &rrule}, err
 }
 
 // finished reports whether the draft should be saved now that the editor is
 // closed: it was written to the file, left cleanly and says something new.
 // A draft that says nothing new is dropped; any other stays for next time.
 func (d draft) finished(clean bool) bool {
-	text := strings.TrimSpace(d.text())
-	if text == "" || text == strings.TrimSpace(d.original) {
+	b, _ := os.ReadFile(d.path)
+	if text := strings.TrimSpace(string(b)); text == strings.TrimSpace(d.original) || strings.TrimSpace(d.text()) == "" {
 		os.Remove(d.path)
 		return false
 	}
@@ -98,24 +160,21 @@ func (d draft) finished(clean bool) bool {
 	return clean && err == nil && !info.ModTime().Equal(d.opened)
 }
 
-// save returns the id of the post that was written.
+// save returns the id of the memory that was written.
 func (d draft) save(c *client.Client) (string, error) {
-	var posts []post.Post
-	var err error
-	switch text := d.text(); d.verb {
-	case "add", "quote":
-		posts, err = c.Add(post.Me, text)
-	case "reply":
-		posts, err = c.Reply(d.id, post.Me, text)
-	case "edit":
-		_, err = c.Edit(d.id, post.Me, text, d.rev)
+	change, err := d.change()
+	if err != nil {
+		return "", &api.Error{Message: err.Error()}
+	}
+	var m memory.Memory
+	if d.verb == "edit" {
+		m, err = c.Edit(d.id, memory.Me, change, d.revision)
+	} else {
+		m, err = c.Add(memory.Me, change)
 	}
 	if err != nil {
 		return "", err
 	}
 	os.Remove(d.path)
-	if d.verb == "edit" {
-		return d.id, nil
-	}
-	return posts[0].ID, nil
+	return m.ID, nil
 }
