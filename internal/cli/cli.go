@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"embed"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -20,7 +21,6 @@ import (
 	"github.com/gustavofsantos/mem1/internal/daemon"
 	"github.com/gustavofsantos/mem1/internal/memory"
 	"github.com/gustavofsantos/mem1/internal/tui"
-	"github.com/spf13/pflag"
 )
 
 // guide holds the manual. Agents read guide.txt at the start of every
@@ -260,32 +260,40 @@ func printGuide(dir string, pages []string) error {
 // options reads the options of add and edit, which may come before or after
 // the id. An option that is not given stays nil.
 func options(verb string, args []string) (change memory.Change, rest []string, err error) {
-	flags := pflag.NewFlagSet(verb, pflag.ContinueOnError)
-	flags.Func("importance", "", func(value string) error {
-		level, err := memory.ParseImportance(value)
-		change.Importance = &level
-		return err
-	})
-	for name, field := range map[string]**string{"from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
+	var importance *string
+	flags := flag.NewFlagSet(verb, flag.ContinueOnError)
+	flags.SetOutput(io.Discard) // Run prints the error
+	for name, field := range map[string]**string{"importance": &importance, "from": &change.From, "until": &change.Until, "rrule": &change.RRule} {
 		flags.Func(name, "", func(value string) error {
 			if strings.HasPrefix(value, "--") {
 				return errors.New("that is an option, not a value")
 			}
-			if value == "none" {
+			if value == "none" && name != "importance" {
 				value = ""
 			}
 			*field = &value
 			return nil
 		})
 	}
-	if err := flags.Parse(args); err != nil {
-		if invalid := (*memory.Error)(nil); errors.As(err, &invalid) {
-			return change, nil, invalid
+	for {
+		if err := flags.Parse(args); err != nil {
+			// Cut short, as it may quote a whole text that starts with a dash.
+			return change, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
 		}
-		// Cut short, as it may quote a whole text that starts with a dash.
-		return change, nil, fmt.Errorf("%.120v. Nothing was saved.\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
+		if flags.NArg() == 0 {
+			break
+		}
+		// Parse stops at what is not an option. More may come after it.
+		rest, args = append(rest, flags.Arg(0)), flags.Args()[1:]
 	}
-	return change, flags.Args(), nil
+	if importance != nil {
+		level, err := memory.ParseImportance(*importance)
+		if err != nil {
+			return change, nil, err
+		}
+		change.Importance = &level
+	}
+	return change, rest, nil
 }
 
 func setText(change *memory.Change, text string) {
