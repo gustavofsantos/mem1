@@ -12,7 +12,7 @@ While mem1 is in 0.x, raise:
 
 ## Steps
 
-1. Tag what is in `main`, once its nightly is out, which means that its tests passed:
+1. Tag what is in `main`, once its nightly is out, which means that its tests passed on Linux:
 
    ```sh
    git fetch origin
@@ -20,7 +20,7 @@ While mem1 is in 0.x, raise:
    git push origin v0.1.0
    ```
 
-2. [CI](.github/workflows/ci.yml) runs the tests, builds the
+2. [CI](.github/workflows/ci.yml) runs the tests on Linux and macOS, builds the
    archives for macOS and Linux, signs where they came from, and leaves a draft
    in [Releases](https://github.com/gustavofsantos/mem1/releases). Its notes are
    the titles of the pull requests: say at the top what changes for who uses

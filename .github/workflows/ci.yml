@@ -10,7 +10,8 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # The macOS runner has a long queue, so only a version tag waits for it.
+        os: ${{ fromJSON(github.ref_type == 'tag' && '["ubuntu-latest", "macos-latest"]' || '["ubuntu-latest"]') }}
     timeout-minutes: 15
     runs-on: ${{ matrix.os }}
     env:
@@ -26,6 +27,8 @@ jobs:
       - run: go vet ./...
       - run: go test ./...
       - run: make vuln
+      - run: GOOS=darwin go vet ./...
+      - run: GOOS=darwin go test -exec true ./... # only compiles them
       - run: GOOS=windows go build -o /dev/null ./cmd/m1
 
   # What passed and is in main becomes a nightly; a version tag, a draft release.
