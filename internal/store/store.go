@@ -7,6 +7,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -21,8 +22,15 @@ import (
 	sqlite3 "modernc.org/sqlite/lib"
 )
 
+// schema is version 2, and never changes: databases of that version exist.
+//
 //go:embed schema.sql
 var schema string
+
+// schema3 is what version 3 adds to it.
+//
+//go:embed schema3.sql
+var schema3 string
 
 // ErrNotFound means no memory in use has the given id.
 var ErrNotFound = errors.New("memory not found")
@@ -71,7 +79,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if err := migrate(db); err != nil {
+	if err := migrate(db, path); err != nil {
 		db.Close()
 		return nil, explain(path, err)
 	}
@@ -80,7 +88,7 @@ func Open(path string) (*Store, error) {
 
 // schemaVersion grows with each change to the schema. Version 1 was a draft
 // that never left development.
-const schemaVersion = 2
+const schemaVersion = 3
 
 // explain says what to do about a database that did not open.
 func explain(path string, err error) error {
@@ -98,7 +106,7 @@ func explain(path string, err error) error {
 	return fmt.Errorf("opening %s: %w", path, err)
 }
 
-func migrate(db *sql.DB) error {
+func migrate(db *sql.DB, path string) error {
 	// Taking a write lock here makes the exclusive lock effective right away.
 	if _, err := db.Exec("BEGIN EXCLUSIVE; COMMIT"); err != nil {
 		return err
@@ -107,12 +115,19 @@ func migrate(db *sql.DB) error {
 	if err := db.QueryRow("PRAGMA user_version").Scan(&version); err != nil {
 		return err
 	}
+	statements := schema3
 	switch {
 	case version == schemaVersion:
 		return nil
 	case version > schemaVersion:
 		return errors.New("the database was created by a newer mem1; update this binary")
-	case version != 0:
+	case version == 2:
+		if err := backup(db, filepath.Join(filepath.Dir(path), "mem1-version2.db")); err != nil {
+			return err
+		}
+	case version == 0:
+		statements = schema + ";" + schema3
+	default:
 		return errors.New("the database is from a draft of mem1 that this version cannot read; move mem1.db to another place to start again")
 	}
 	tx, err := db.Begin()
@@ -120,10 +135,40 @@ func migrate(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(schema + fmt.Sprintf(";PRAGMA user_version = %d", schemaVersion)); err != nil {
+	if _, err := tx.Exec(statements + fmt.Sprintf(";PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// backup copies the database to path before a migration. The copy has its
+// final name only when it is complete.
+func backup(db *sql.DB, path string) (err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("copying it to %s before an update: %w. Nothing was changed", path, err)
+		}
+	}()
+	part := path + ".tmp"
+	if err := os.Remove(part); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// SQLite takes an empty file, and this one other users cannot read.
+	f, err := os.OpenFile(part, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec("VACUUM INTO ?", part)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(part, path)
+	}
+	if err != nil {
+		os.Remove(part)
+	}
+	return err
 }
 
 // Close releases the database.
@@ -131,6 +176,9 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // Add saves a new memory.
 func (s *Store) Add(author string, change memory.Change) (memory.Memory, error) {
+	if err := memory.CheckAuthor(author); err != nil {
+		return memory.Memory{}, err
+	}
 	content, err := change.Apply(memory.Content{})
 	if err != nil {
 		return memory.Memory{}, err
@@ -162,6 +210,9 @@ func (s *Store) Add(author string, change memory.Change) (memory.Memory, error) 
 // Edit adds a revision to a memory. If revision is not zero, it must be the
 // latest one. An edit that changes nothing adds no revision.
 func (s *Store) Edit(id, author string, change memory.Change, revision int) (memory.Memory, error) {
+	if err := memory.CheckAuthor(author); err != nil {
+		return memory.Memory{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return memory.Memory{}, err
@@ -212,8 +263,11 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 		}
 	}
 	today := memory.Today()
-	periods := content.Periods(today, memory.Horizon)
-	if err := checkCritical(tx, seq, content, periods, today); err != nil {
+	periods, err := content.Periods(today, memory.Horizon)
+	if err != nil {
+		return m, err
+	}
+	if err := checkCritical(tx, seq, content, today); err != nil {
 		return m, err
 	}
 	m.Content, m.Author, m.Revision = content, author, m.Revision+1
@@ -243,7 +297,73 @@ func revise(tx *sql.Tx, seq int64, m memory.Memory, author string, content memor
 			return m, err
 		}
 	}
-	return m, setPeriods(tx, seq, content.Validity, periods)
+	if err := setPeriods(tx, seq, content.Validity, periods); err != nil {
+		return m, err
+	}
+	return m, verify(tx, seq, m, periods)
+}
+
+// verify reads back what revise wrote. Only a defect makes it fail, and then
+// nothing may be saved: revisions never change, so it could not be corrected.
+// Its errors go to the log, so they do not say what the memory does.
+func verify(tx *sql.Tx, seq int64, m memory.Memory, periods []memory.Period) error {
+	wrong := func(what string) error { return fmt.Errorf("the %s of %s was not written as it should", what, m.ID) }
+	gotSeq, got, err := get(tx, m.ID)
+	if errors.Is(err, ErrNotFound) || err == nil && (gotSeq != seq || got != m) {
+		return wrong("latest revision")
+	} else if err != nil {
+		return err
+	}
+	var indexed bool
+	err = tx.QueryRow("SELECT EXISTS (SELECT 1 FROM search WHERE rowid = ? AND fact = ? AND details = ?)", seq, m.Fact, m.Details).Scan(&indexed)
+	if err != nil {
+		return err
+	}
+	if !indexed {
+		return wrong("search index")
+	}
+	var days []string
+	if m.Validity != (memory.Validity{}) {
+		for _, p := range periods {
+			days = append(days, p.First+" "+p.Last)
+		}
+	}
+	for _, index := range []struct {
+		name, sql string
+		want      []string
+	}{
+		{"index of tags", "SELECT tag FROM tags WHERE seq = ?", memory.Tags(m.Fact + "\n" + m.Details)},
+		{"index of periods", "SELECT first_day || ' ' || last_day FROM periods WHERE seq = ?", days},
+	} {
+		got, err := texts(tx, index.sql, seq)
+		if err != nil {
+			return err
+		}
+		slices.Sort(got)
+		slices.Sort(index.want)
+		if !slices.Equal(got, index.want) {
+			return wrong(index.name)
+		}
+	}
+	return nil
+}
+
+// texts returns the only column of a query.
+func texts(tx *sql.Tx, sql string, args ...any) ([]string, error) {
+	rows, err := tx.Query(sql, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var all []string
+	for rows.Next() {
+		var text string
+		if err := rows.Scan(&text); err != nil {
+			return nil, err
+		}
+		all = append(all, text)
+	}
+	return all, rows.Err()
 }
 
 func setPeriods(tx *sql.Tx, seq int64, v memory.Validity, periods []memory.Period) error {
@@ -261,8 +381,8 @@ func setPeriods(tx *sql.Tx, seq int64, v memory.Validity, periods []memory.Perio
 	return nil
 }
 
-// margin is how long before the horizon the recurring periods are computed
-// again, so that it happens about once a month.
+// margin is how long before the horizon the periods are computed again, so
+// that it happens about once a month.
 const margin = 30
 
 // refresh moves the horizon as days go by.
@@ -271,7 +391,9 @@ func (s *Store) refresh(today string) error {
 	if err := s.db.QueryRow("SELECT day FROM horizon").Scan(&horizon); err != nil {
 		return err
 	}
-	if horizon >= memory.AddDays(today, memory.Horizon-margin) {
+	// A horizon that is too far was computed while the clock was wrong, and the
+	// days before that are missing.
+	if horizon >= memory.AddDays(today, memory.Horizon-margin) && horizon <= memory.AddDays(today, memory.Horizon) {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -279,17 +401,23 @@ func (s *Store) refresh(today string) error {
 		return err
 	}
 	defer tx.Rollback()
-	// Deleted ones too: they can be restored.
-	recurring, err := query(tx, "WHERE rrule IS NOT NULL")
+	// Deleted ones too: they can be restored. Those that do not recur may begin
+	// after the previous horizon.
+	dated, err := query(tx, "WHERE coalesce(valid_from, valid_until, rrule) IS NOT NULL")
 	if err != nil {
 		return err
 	}
-	for _, m := range recurring {
+	for _, m := range dated {
 		var seq int64
 		if err := tx.QueryRow("SELECT seq FROM memories WHERE id = ?", m.ID).Scan(&seq); err != nil {
 			return err
 		}
-		if err := setPeriods(tx, seq, m.Validity, m.Periods(today, memory.Horizon)); err != nil {
+		periods, err := m.Periods(today, memory.Horizon)
+		if err != nil {
+			// Its label says so too. The others must still be seen.
+			slog.Error("a memory has no dates", "id", m.ID, "error", err)
+		}
+		if err := setPeriods(tx, seq, m.Validity, periods); err != nil {
 			return err
 		}
 	}
@@ -301,9 +429,13 @@ func (s *Store) refresh(today string) error {
 
 // checkCritical refuses content if too many critical memories would apply on
 // the same day.
-func checkCritical(tx *sql.Tx, seq int64, content memory.Content, periods []memory.Period, today string) error {
+func checkCritical(tx *sql.Tx, seq int64, content memory.Content, today string) error {
 	if content.Importance != memory.Critical {
 		return nil
+	}
+	periods, err := content.Periods(today, memory.Horizon)
+	if err != nil {
+		return err
 	}
 	others, err := query(tx, "WHERE importance = 2 AND deleted_at IS NULL AND seq <> ?", seq)
 	if err != nil {
@@ -313,7 +445,10 @@ func checkCritical(tx *sql.Tx, seq int64, content memory.Content, periods []memo
 	days := []string{today}
 	theirs := make([][]memory.Period, len(others))
 	for i, m := range others {
-		theirs[i] = m.Periods(today, memory.Horizon)
+		if theirs[i], err = m.Periods(today, memory.Horizon); err != nil {
+			return memory.Errorf("%v in the critical memory %s, so the days it applies on are unknown. Nothing was saved.\n"+
+				"Correct it first with: m1 edit %s --rrule <rule>. See: m1 guide dates", err, m.ID, m.ID)
+		}
 		for _, p := range theirs[i] {
 			days = append(days, max(p.First, today))
 		}
@@ -367,7 +502,7 @@ func (s *Store) Restore(id string) error {
 		return err
 	}
 	today := memory.Today()
-	if err := checkCritical(tx, seq, m.Content, m.Periods(today, memory.Horizon), today); err != nil {
+	if err := checkCritical(tx, seq, m.Content, today); err != nil {
 		return err
 	}
 	if err := affected(tx.Exec("UPDATE memories SET deleted_at = NULL WHERE seq = ? AND deleted_at IS NOT NULL", seq)); err != nil {
@@ -488,6 +623,9 @@ func (s *Store) Tags() ([]memory.Tag, error) {
 // filters that include their subtags; any word may match. With words, the
 // most important and then the most relevant come first; without, the latest.
 func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
+	if err := memory.CheckQuery(text); err != nil {
+		return nil, err
+	}
 	where, args := "WHERE deleted_at IS NULL", []any{}
 	for _, tag := range memory.Tags(text) {
 		where += " AND latest.seq IN (SELECT seq FROM tags WHERE tag = ? OR (tag > ? AND tag < ?))"

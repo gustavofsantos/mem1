@@ -450,7 +450,7 @@ func author() string {
 func harness() string {
 	// For example claude-code_2-1-358_agent.
 	name, _, _ := strings.Cut(strings.ToLower(os.Getenv("AI_AGENT")), "_")
-	if name != "" && len(name) <= 32 && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") == "" {
+	if name != "" && len(name) <= memory.MaxAuthor && strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-.") == "" {
 		return name
 	}
 	// CURSOR_TRACE_ID is not here: Cursor also sets it in the person's terminal.

@@ -13,6 +13,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"sync"
 	"syscall"
@@ -259,14 +261,39 @@ func decode(r *http.Request) (api.Write, error) {
 	return in, nil
 }
 
+var errPanic = errors.New("the request panicked")
+
+// try turns a panic into an error. Without an answer, the client would make
+// the same request again.
+func (d *daemon) try(r *http.Request, h func(*http.Request) (any, error)) (v any, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			// Only what the runtime says is known to have no content.
+			reason := fmt.Sprintf("%T", p)
+			if failure, ok := p.(runtime.Error); ok {
+				reason = failure.Error()
+			}
+			slog.Error("request panicked", "route", r.Pattern, "reason", reason, "stack", string(debug.Stack()))
+			v, err = nil, errPanic
+		}
+	}()
+	return h(r)
+}
+
 func (d *daemon) respond(w http.ResponseWriter, r *http.Request, h func(*http.Request) (any, error)) {
-	v, err := h(r)
+	v, err := d.try(r, h)
 	status := http.StatusOK
 	if err != nil {
 		out := api.Error{Message: err.Error()}
 		var rule *memory.Error
 		var conflict *store.ConflictError
 		switch {
+		case errors.Is(err, errPanic): // already logged
+			status = http.StatusInternalServerError
+			out.Message = fmt.Sprintf("m1 has a defect that this request found. Report it with the end of %s", api.Log(d.dir))
+			if r.Method != http.MethodGet {
+				out.Message += ". Nothing was saved."
+			}
 		case errors.As(err, &rule):
 			status = http.StatusUnprocessableEntity
 		case errors.As(err, &conflict):

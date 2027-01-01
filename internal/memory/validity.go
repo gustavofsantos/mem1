@@ -3,6 +3,7 @@ package memory
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,9 +91,21 @@ func (v Validity) check() (Validity, error) {
 	case v.From == "" && o.Freq != rrule.DAILY && len(o.Byweekday)+len(o.Bymonthday)+len(o.Byyearday)+len(o.Byeaster) == 0:
 		return v, bad("it does not say which days; add BYMONTHDAY or BYDAY, or set from")
 	}
+	// The parser takes days outside of these limits, and then panics in the
+	// years where they fall too far outside of the month or the year.
+	if slices.ContainsFunc(o.Byeaster, func(n int) bool { return n < -80 || n > 257 }) {
+		return v, bad("BYEASTER goes from -80 to 257")
+	}
+	inMonth := o.Freq == rrule.MONTHLY || o.Freq == rrule.YEARLY && len(o.Bymonth) > 0
+	if inMonth && slices.ContainsFunc(o.Byweekday, func(d rrule.Weekday) bool { return d.N() < -5 || d.N() > 5 }) {
+		return v, bad("a month has each weekday at most 5 times, so in BYDAY the number before a day goes from -5 to 5")
+	}
 	// The longest wait for a day that exists is for a February 29.
-	start := max(v.From, Today())
-	if v.Until == "" && len(v.Periods(start, 8*366)) == 0 {
+	periods, err := v.Periods(max(v.From, Today()), 8*366)
+	if err != nil {
+		return v, bad("its days cannot be computed")
+	}
+	if v.Until == "" && len(periods) == 0 {
 		return v, bad("no day in the next 8 years matches it")
 	}
 	return v, nil
@@ -113,9 +126,13 @@ func ruleProblem(err error) string {
 	return err.Error()
 }
 
+// ErrRule means that a stored rule cannot be read, as check would have refused
+// it. It does not quote the rule, so that it can be logged.
+var ErrRule = errors.New("the rrule cannot be read")
+
 // Periods returns the periods that touch the days after start, in order.
-// Recurring ones are cut at both ends.
-func (v Validity) Periods(start string, days int) []Period {
+// Recurring ones are cut at both ends. The only error is ErrRule.
+func (v Validity) Periods(start string, days int) ([]Period, error) {
 	end := AddDays(start, days)
 	first, last := v.From, v.Until
 	if last == "" {
@@ -123,13 +140,13 @@ func (v Validity) Periods(start string, days int) []Period {
 	}
 	if v.RRule == "" {
 		if last < start || first > end {
-			return nil
+			return nil, nil
 		}
-		return []Period{{first, last}}
+		return []Period{{first, last}}, nil
 	}
 	o, err := rrule.StrToROption(v.RRule)
 	if err != nil {
-		return nil
+		return nil, ErrRule
 	}
 	first, last = max(first, start), min(last, end)
 	// Without from, no part of the rule depends on where it starts.
@@ -137,12 +154,12 @@ func (v Validity) Periods(start string, days int) []Period {
 	if v.From != "" {
 		o.Dtstart = parse(v.From)
 	}
-	rule, err := rrule.NewRRule(*o)
+	recurring, err := between(*o, parse(first), parse(last))
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var periods []Period
-	for _, t := range rule.Between(parse(first), parse(last), true) {
+	for _, t := range recurring {
 		day := t.Format(time.DateOnly)
 		if n := len(periods); n > 0 && AddDays(periods[n-1].Last, 1) == day {
 			periods[n-1].Last = day
@@ -150,7 +167,22 @@ func (v Validity) Periods(start string, days int) []Period {
 			periods = append(periods, Period{day, day})
 		}
 	}
-	return periods
+	return periods, nil
+}
+
+// between returns the days of a rule. The library panics with some rules that
+// it takes; check refuses the known ones.
+func between(o rrule.ROption, first, last time.Time) (days []time.Time, err error) {
+	defer func() {
+		if recover() != nil {
+			days, err = nil, ErrRule
+		}
+	}()
+	rule, err := rrule.NewRRule(o)
+	if err != nil {
+		return nil, ErrRule
+	}
+	return rule.Between(first, last, true), nil
 }
 
 // Ended reports whether the last day is already past.
@@ -172,10 +204,13 @@ func (v Validity) Label(today string) string {
 		return "ended " + date(v.Until)
 	}
 	days := Horizon
-	periods := v.Periods(today, days)
-	if len(periods) == 0 {
+	periods, err := v.Periods(today, days)
+	if err == nil && len(periods) == 0 {
 		days = 8 * 366
-		periods = v.Periods(today, days)
+		periods, err = v.Periods(today, days)
+	}
+	if err != nil {
+		return "rrule cannot be read"
 	}
 	if len(periods) == 0 {
 		switch {

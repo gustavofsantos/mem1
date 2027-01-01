@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -202,6 +204,104 @@ func TestNotices(t *testing.T) {
 	equal(t, ids(got.Critical), []string{soonCritical, always})
 }
 
+func TestFarDatesComeUp(t *testing.T) {
+	s := open(t)
+	day := in(memory.Horizon + 100)
+	once := add(t, s, "once", "from="+day, "until="+day)
+	critical := add(t, s, "critical", "importance=critical", "from="+day)
+	deleted := add(t, s, "deleted", "from="+day, "until="+day)
+	if err := s.Delete(deleted); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Notices(); err != nil || len(got.Critical)+len(got.Dates) != 0 {
+		t.Fatalf("too early: %+v, %v", got, err)
+	}
+	if err := s.Restore(deleted); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.notices(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, ids(got.Critical), []string{critical})
+	equal(t, ids(got.Dates), []string{once, deleted})
+}
+
+func TestClockThatWasWrong(t *testing.T) {
+	for _, wrong := range []int{1, 1000, -20000} {
+		s := open(t)
+		id := add(t, s, "every day", "rrule=FREQ=DAILY")
+		soon := add(t, s, "soon", "importance=critical", "until="+in(3))
+		for _, day := range []string{in(0), in(wrong), in(0)} {
+			got, err := s.notices(day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ids(got.Dates), []string{id}) {
+				t.Errorf("clock wrong by %d days: on %s there is %v", wrong, day, ids(got.Dates))
+			}
+			if day == in(0) && !slices.Equal(ids(got.Critical), []string{soon}) {
+				t.Errorf("clock wrong by %d days: then the critical ones are %v", wrong, ids(got.Critical))
+			}
+		}
+	}
+}
+
+func TestAuthorIsAName(t *testing.T) {
+	s := open(t)
+	id := add(t, s, "first")
+	for _, author := range []string{"", " ", "\u200b", "red \x1b[31m", "two\nlines", "tab\t", "caf\xff", strings.Repeat("x", memory.MaxAuthor+1)} {
+		var rule *memory.Error
+		if _, err := s.Add(author, say(t, "x")); !errors.As(err, &rule) {
+			t.Errorf("add by %q: %v", author, err)
+		}
+		if _, err := s.Edit(id, author, say(t, "x"), 0); !errors.As(err, &rule) {
+			t.Errorf("edit by %q: %v", author, err)
+		}
+	}
+	equal(t, find(t, s, ""), []string{id})
+	if _, err := s.Edit(id, "claude-code", say(t, "x"), 0); err != nil {
+		t.Error(err)
+	}
+}
+
+// The triggers stand for a defect that writes something else.
+func TestWritesAreReadBack(t *testing.T) {
+	for name, trigger := range map[string]string{
+		"revision": "AFTER UPDATE OF revision ON memories BEGIN UPDATE memories SET revision = new.revision - 1 WHERE seq = new.seq; END",
+		"tags":     "AFTER INSERT ON tags BEGIN DELETE FROM tags WHERE tag = new.tag; END",
+		"search":   "AFTER INSERT ON tags BEGIN DELETE FROM search WHERE rowid = new.seq; END",
+		"periods":  "AFTER INSERT ON periods BEGIN UPDATE periods SET last_day = '2000-01-01' WHERE seq = new.seq; END",
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := open(t)
+			id := add(t, s, "before #a", "from=2027-01-01")
+			if _, err := s.db.Exec("CREATE TRIGGER defect " + trigger); err != nil {
+				t.Fatal(err)
+			}
+			private := say(t, "private #words", "from=2027-01-02")
+			_, added := s.Add(memory.Me, private)
+			_, edited := s.Edit(id, memory.Me, private, 0)
+			for _, err := range []error{added, edited} {
+				var rule *memory.Error
+				if err == nil || errors.As(err, &rule) || errors.Is(err, ErrNotFound) {
+					t.Errorf("a defect is not a mistake of the author: %v", err)
+				} else if strings.Contains(err.Error(), "private") || strings.Contains(err.Error(), "words") {
+					t.Errorf("the log would have content: %v", err)
+				}
+			}
+			if _, err := s.db.Exec("DROP TRIGGER defect"); err != nil {
+				t.Fatal(err)
+			}
+			equal(t, find(t, s, ""), []string{id})
+			equal(t, find(t, s, "before #a"), []string{id})
+			if m, err := s.Get(id); err != nil || m.Revision != 1 {
+				t.Errorf("revision %d, %v", m.Revision, err)
+			}
+		})
+	}
+}
+
 func TestTooManyCritical(t *testing.T) {
 	s := open(t)
 	var first string
@@ -224,6 +324,40 @@ func TestTooManyCritical(t *testing.T) {
 	add(t, s, "before the others", "importance=critical", "until="+in(4))
 	if _, err := s.Edit(first, memory.Me, say(t, "rule 0, revised"), 0); err != nil {
 		t.Errorf("editing one of them: %v", err)
+	}
+}
+
+// An earlier version could save a rule that this one cannot read.
+func TestUnreadableRuleHidesNoOtherMemory(t *testing.T) {
+	for _, rule := range []string{"NOT A RULE", "FREQ=YEARLY;BYEASTER=300"} {
+		t.Run(rule, func(t *testing.T) {
+			s := open(t)
+			bad := add(t, s, "bad", "importance=critical", "rrule=FREQ=DAILY")
+			good := add(t, s, "good", "importance=critical", "rrule=FREQ=DAILY")
+			if _, err := s.db.Exec("DROP TRIGGER revisions_immutable"); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec("UPDATE revisions SET rrule = ? WHERE fact = 'bad'", rule); err != nil {
+				t.Fatal(err)
+			}
+			got, err := s.notices(in(100)) // computes the periods again
+			if err != nil {
+				t.Fatal(err)
+			}
+			equal(t, ids(got.Critical), []string{good})
+			equal(t, find(t, s, "bad"), []string{bad})
+
+			another := say(t, "another", "importance=critical")
+			if _, err := s.Add(memory.Me, another); err == nil || !strings.Contains(err.Error(), "m1 edit "+bad+" --rrule") {
+				t.Errorf("who counts the critical ones must learn which one to correct: %v", err)
+			}
+			if _, err := s.Edit(bad, memory.Me, say(t, "corrected", "rrule=FREQ=DAILY"), 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Add(memory.Me, another); err != nil {
+				t.Errorf("after correcting it: %v", err)
+			}
+		})
 	}
 }
 
@@ -310,5 +444,140 @@ func TestPunctuationIsNotAWord(t *testing.T) {
 		if found, err := s.Find(query, 10); err != nil || len(found) != want {
 			t.Errorf("%q: %v, %v; want %d", query, found, err, want)
 		}
+	}
+}
+
+func TestDatabaseRefusesToLoseRevisions(t *testing.T) {
+	s := open(t)
+	id := add(t, s, "first")
+	if _, err := s.Edit(id, memory.Me, say(t, "second"), 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		"DELETE FROM revisions WHERE revision = 1",
+		"DELETE FROM revisions",
+		"UPDATE revisions SET fact = 'x'",
+		"INSERT OR REPLACE INTO revisions SELECT seq, revision, 'x', details, importance, valid_from, valid_until, rrule, author, created_at FROM revisions",
+		"INSERT INTO revisions SELECT seq, 4, 'x', details, importance, valid_from, valid_until, rrule, author, created_at FROM revisions WHERE revision = 1",
+		"UPDATE memories SET revision = 3",
+		"UPDATE memories SET revision = 0",
+		"INSERT INTO memories (id, revision) VALUES ('zzzzzz', 1)",
+	} {
+		if _, err := s.db.Exec(statement); err == nil {
+			t.Errorf("accepted: %s", statement)
+		}
+	}
+	if m, err := s.Get(id); err != nil || m.Fact != "second" || m.Revision != 2 {
+		t.Errorf("%+v, %v", m, err)
+	}
+}
+
+// version2 makes a database as version 2 left it, with two memories.
+func version2(t *testing.T) (path string) {
+	t.Helper()
+	path = filepath.Join(t.TempDir(), "mem1.db")
+	raw(t, path, schema+`; PRAGMA user_version = 2;
+		INSERT INTO memories VALUES (1, 'aaaaaa', 2, NULL), (7, 'bbbbbb', 1, 1767225600000);
+		INSERT INTO revisions VALUES
+			(1, 1, 'before', '', 0, NULL, NULL, NULL, 'me', 1767225600000),
+			(1, 2, 'kept #tag', 'why', 2, NULL, NULL, 'FREQ=DAILY', 'me', 1767225600001),
+			(7, 1, 'deleted', '', 0, NULL, NULL, NULL, 'me', 1767225600002);
+		INSERT INTO search (rowid, fact, details) VALUES (1, 'kept #tag', 'why'), (7, 'deleted', '');
+		INSERT INTO tags VALUES ('tag', 1)`)
+	return path
+}
+
+// raw runs statements without the store, which would migrate the database.
+func raw(t *testing.T, path, statements string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(statements); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func versionOf(t *testing.T, path string) (version, revisions int) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.QueryRow("SELECT user_version, (SELECT count(*) FROM revisions) FROM pragma_user_version").Scan(&version, &revisions); err != nil {
+		t.Fatal(err)
+	}
+	return version, revisions
+}
+
+func TestMigrateFromVersion2(t *testing.T) {
+	path := version2(t)
+	backup := filepath.Join(filepath.Dir(path), "mem1-version2.db")
+	// A migration that was interrupted leaves part of a copy.
+	if err := os.WriteFile(backup+".tmp", []byte("part"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, find(t, s, "why #tag"), []string{"aaaaaa"})
+	if got, err := s.Notices(); err != nil || !slices.Equal(ids(got.Critical), []string{"aaaaaa"}) {
+		t.Errorf("notices: %v, %v", ids(got.Critical), err)
+	}
+	if _, err := s.Edit("aaaaaa", memory.Me, say(t, "edited"), 0); err != nil {
+		t.Error(err)
+	}
+	if err := s.Restore("bbbbbb"); err != nil {
+		t.Error(err)
+	}
+	if _, err := s.db.Exec("DELETE FROM revisions"); err == nil {
+		t.Error("the revisions are not protected")
+	}
+	s.Close()
+	if version, revisions := versionOf(t, path); version != 3 || revisions != 4 {
+		t.Errorf("version %d with %d revisions", version, revisions)
+	}
+
+	if version, revisions := versionOf(t, backup); version != 2 || revisions != 3 {
+		t.Errorf("the backup is version %d with %d revisions", version, revisions)
+	}
+	if info, err := os.Stat(backup); err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("other users can read the backup: %v, %v", info.Mode(), err)
+	}
+	if _, err := os.Stat(backup + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("part of a copy was left: %v", err)
+	}
+
+	// Who deletes the backup does not get another.
+	if err := os.Remove(backup); err != nil {
+		t.Fatal(err)
+	}
+	if s, err = Open(path); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := os.Stat(backup); !os.IsNotExist(err) {
+		t.Errorf("a backup without a migration: %v", err)
+	}
+}
+
+func TestNoMigrationWithoutBackup(t *testing.T) {
+	path := version2(t)
+	backup := filepath.Join(filepath.Dir(path), "mem1-version2.db")
+	if err := os.MkdirAll(filepath.Join(backup, "in the way"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(path); err == nil {
+		s.Close()
+		t.Error("migrated without a backup")
+	} else if !strings.Contains(err.Error(), backup) {
+		t.Errorf("the error does not say where: %v", err)
+	}
+	if version, revisions := versionOf(t, path); version != 2 || revisions != 3 {
+		t.Errorf("version %d with %d revisions", version, revisions)
 	}
 }

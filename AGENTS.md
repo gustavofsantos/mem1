@@ -21,3 +21,8 @@ command and daemon. To try the interface on throwaway data:
 a script with `go run ./internal/screen/drive` (its first lines say how), or in
 `cmd/m1/tui_test.go`. After a change to the interface, try more random sessions:
 `go test ./cmd/m1 -run Stress -seeds 40`
+
+After a change to what is accepted or how it is saved, try more random input:
+`go test ./internal/memory -fuzz FuzzValidity -fuzztime 1m` and
+`go test ./internal/store -fuzz FuzzStore -fuzztime 1m`. Commit the failing
+input that they leave in `testdata` along with the fix.
