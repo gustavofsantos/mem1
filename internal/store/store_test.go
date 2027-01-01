@@ -202,6 +202,67 @@ func TestNotices(t *testing.T) {
 	equal(t, ids(got.Critical), []string{soonCritical, always})
 }
 
+func TestFarDatesComeUp(t *testing.T) {
+	s := open(t)
+	day := in(memory.Horizon + 100)
+	once := add(t, s, "once", "from="+day, "until="+day)
+	critical := add(t, s, "critical", "importance=critical", "from="+day)
+	deleted := add(t, s, "deleted", "from="+day, "until="+day)
+	if err := s.Delete(deleted); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Notices(); err != nil || len(got.Critical)+len(got.Dates) != 0 {
+		t.Fatalf("too early: %+v, %v", got, err)
+	}
+	if err := s.Restore(deleted); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.notices(day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	equal(t, ids(got.Critical), []string{critical})
+	equal(t, ids(got.Dates), []string{once, deleted})
+}
+
+func TestClockThatWasWrong(t *testing.T) {
+	for _, wrong := range []int{1, 1000, -20000} {
+		s := open(t)
+		id := add(t, s, "every day", "rrule=FREQ=DAILY")
+		soon := add(t, s, "soon", "importance=critical", "until="+in(3))
+		for _, day := range []string{in(0), in(wrong), in(0)} {
+			got, err := s.notices(day)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(ids(got.Dates), []string{id}) {
+				t.Errorf("clock wrong by %d days: on %s there is %v", wrong, day, ids(got.Dates))
+			}
+			if day == in(0) && !slices.Equal(ids(got.Critical), []string{soon}) {
+				t.Errorf("clock wrong by %d days: then the critical ones are %v", wrong, ids(got.Critical))
+			}
+		}
+	}
+}
+
+func TestAuthorIsAName(t *testing.T) {
+	s := open(t)
+	id := add(t, s, "first")
+	for _, author := range []string{"", " ", "\u200b", "red \x1b[31m", "two\nlines", "tab\t", "caf\xff", strings.Repeat("x", memory.MaxAuthor+1)} {
+		var rule *memory.Error
+		if _, err := s.Add(author, say(t, "x")); !errors.As(err, &rule) {
+			t.Errorf("add by %q: %v", author, err)
+		}
+		if _, err := s.Edit(id, author, say(t, "x"), 0); !errors.As(err, &rule) {
+			t.Errorf("edit by %q: %v", author, err)
+		}
+	}
+	equal(t, find(t, s, ""), []string{id})
+	if _, err := s.Edit(id, "claude-code", say(t, "x"), 0); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestTooManyCritical(t *testing.T) {
 	s := open(t)
 	var first string

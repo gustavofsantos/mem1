@@ -24,6 +24,8 @@ const (
 	MaxCritical = 5
 	// MaxQuery is the size limit of a search, in characters.
 	MaxQuery = 1000
+	// MaxAuthor is the size limit of the name of an author, in characters.
+	MaxAuthor = 32
 	// urlChars is what a URL costs, up to maxURL characters. A longer one
 	// costs all of them, since every search that finds it prints it.
 	urlChars = 23
@@ -179,6 +181,23 @@ func (ch Change) CheckText() error {
 		if err := checkText(f.name, *f.text); err != nil {
 			return Errorf("%v. Nothing was saved.", err)
 		}
+	}
+	return nil
+}
+
+// CheckAuthor refuses a name that cannot be shown in one short line.
+func CheckAuthor(name string) error {
+	if err := checkText("the author", name); err != nil {
+		return Errorf("%v. Nothing was saved.", err)
+	}
+	if !strings.ContainsFunc(name, func(r rune) bool { return r != ' ' && unicode.IsPrint(r) }) {
+		return Errorf("the author is missing: it says who writes, such as claude-code. Nothing was saved.")
+	}
+	if strings.ContainsAny(name, "\r\n\t") {
+		return Errorf("the author has a line break or a tab. It is a name, such as claude-code. Nothing was saved.")
+	}
+	if n := utf8.RuneCountInString(name); n > MaxAuthor {
+		return Errorf("the author has %d characters; the limit is %d. Nothing was saved.", n, MaxAuthor)
 	}
 	return nil
 }

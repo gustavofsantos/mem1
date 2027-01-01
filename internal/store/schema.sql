@@ -46,7 +46,7 @@ CREATE TABLE periods (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX periods_day ON periods (last_day, first_day);
 
--- Recurring periods are computed up to this day.
+-- Periods are computed up to this day.
 CREATE TABLE horizon (day TEXT NOT NULL) STRICT;
 INSERT INTO horizon VALUES ('');
 

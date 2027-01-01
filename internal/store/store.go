@@ -132,6 +132,9 @@ func (s *Store) Close() error { return s.db.Close() }
 
 // Add saves a new memory.
 func (s *Store) Add(author string, change memory.Change) (memory.Memory, error) {
+	if err := memory.CheckAuthor(author); err != nil {
+		return memory.Memory{}, err
+	}
 	content, err := change.Apply(memory.Content{})
 	if err != nil {
 		return memory.Memory{}, err
@@ -163,6 +166,9 @@ func (s *Store) Add(author string, change memory.Change) (memory.Memory, error) 
 // Edit adds a revision to a memory. If revision is not zero, it must be the
 // latest one. An edit that changes nothing adds no revision.
 func (s *Store) Edit(id, author string, change memory.Change, revision int) (memory.Memory, error) {
+	if err := memory.CheckAuthor(author); err != nil {
+		return memory.Memory{}, err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return memory.Memory{}, err
@@ -265,8 +271,8 @@ func setPeriods(tx *sql.Tx, seq int64, v memory.Validity, periods []memory.Perio
 	return nil
 }
 
-// margin is how long before the horizon the recurring periods are computed
-// again, so that it happens about once a month.
+// margin is how long before the horizon the periods are computed again, so
+// that it happens about once a month.
 const margin = 30
 
 // refresh moves the horizon as days go by.
@@ -275,7 +281,9 @@ func (s *Store) refresh(today string) error {
 	if err := s.db.QueryRow("SELECT day FROM horizon").Scan(&horizon); err != nil {
 		return err
 	}
-	if horizon >= memory.AddDays(today, memory.Horizon-margin) {
+	// A horizon that is too far was computed while the clock was wrong, and the
+	// days before that are missing.
+	if horizon >= memory.AddDays(today, memory.Horizon-margin) && horizon <= memory.AddDays(today, memory.Horizon) {
 		return nil
 	}
 	tx, err := s.db.Begin()
@@ -283,12 +291,13 @@ func (s *Store) refresh(today string) error {
 		return err
 	}
 	defer tx.Rollback()
-	// Deleted ones too: they can be restored.
-	recurring, err := query(tx, "WHERE rrule IS NOT NULL")
+	// Deleted ones too: they can be restored. Those that do not recur may begin
+	// after the previous horizon.
+	dated, err := query(tx, "WHERE coalesce(valid_from, valid_until, rrule) IS NOT NULL")
 	if err != nil {
 		return err
 	}
-	for _, m := range recurring {
+	for _, m := range dated {
 		var seq int64
 		if err := tx.QueryRow("SELECT seq FROM memories WHERE id = ?", m.ID).Scan(&seq); err != nil {
 			return err
