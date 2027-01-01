@@ -1,20 +1,13 @@
 # Each change to main becomes a nightly, and a version tag becomes a draft
-# release. RELEASING.md has the steps.
+# release. ci.yml calls this after the tests. RELEASING.md has the steps.
 name: Release
-on:
-  push:
-    branches: [main]
-    tags: ["v*"]
+on: workflow_call
 permissions:
   contents: read
 concurrency: release-${{ github.ref }} # of many changes at once, the last one counts
 jobs:
-  ci:
-    uses: ./.github/workflows/ci.yml
-
   # Runs code from the repository and its dependencies, so it can only read.
   build:
-    needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
