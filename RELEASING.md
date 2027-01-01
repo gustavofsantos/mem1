@@ -3,12 +3,18 @@
 The version is a git tag, and nothing else has to change: Go puts the tag in
 the command, and `m1 --version` prints it.
 
-While mem1 is in 0.x, raise:
+Raise the first of these that fits what is in `main` since the last version:
 
-- the **minor** (0.1.0 to 0.2.0) when something that people or agents use
-  changes or is added, or when `mem1.db` changes: an older `m1` cannot open it
-  again
-- the **patch** (0.1.0 to 0.1.1) for everything else
+- the **major** (1.4.2 to 2.0.0) when something that people or agents already
+  use stops working as it did: a command, an option, a key, or output that
+  agents read
+- the **minor** (1.4.2 to 1.5.0) when something is added, or when `mem1.db`
+  changes: it is updated by itself, but an older `m1` cannot open it again
+- the **patch** (1.4.2 to 1.4.3) for everything else
+
+From 2.0.0 on, Go wants the major in the name of the module: first change it in
+`go.mod` and in the imports to `github.com/gustavofsantos/mem1/v2`. Without
+that, the release stops before the draft.
 
 ## Steps
 
@@ -16,8 +22,8 @@ While mem1 is in 0.x, raise:
 
    ```sh
    git fetch origin
-   git tag v0.1.0 origin/main
-   git push origin v0.1.0
+   git tag v1.1.0 origin/main
+   git push origin v1.1.0
    ```
 
 2. [CI](.github/workflows/ci.yml) runs the tests on Linux and macOS, builds the
@@ -41,7 +47,7 @@ To see the archives of the current commit: `make dist`.
 ## Nightlies
 
 Each change to `main` that passes the tests is published as a pre-release, such
-as `nightly-0.1.1-0.20270101165555-dc868129f0aa`: what comes after 0.1.0, with
+as `nightly-1.0.1-0.20270101165555-dc868129f0aa`: what comes after 1.0.0, with
 the date and the commit. `m1 --version` prints the same. Nobody has to do
 anything, and only the 10 newest stay.
 
