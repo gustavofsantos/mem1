@@ -25,6 +25,7 @@ type listView struct {
 	client *client.Client
 	tag    string
 	rows   rows
+	loads  loads
 	empty  string // what to say when there are no rows
 }
 
@@ -42,7 +43,7 @@ func (v *listView) load() tea.Cmd {
 	if v.tag != "" {
 		query = "#" + v.tag
 	}
-	return func() tea.Msg {
+	return v.loads.run(func() func() {
 		found, err := v.client.Find(query, maxListed)
 		if v.tag == "" && err == nil {
 			var n memory.Notices
@@ -52,34 +53,34 @@ func (v *listView) load() tea.Cmd {
 				return slices.ContainsFunc(first, func(f memory.Memory) bool { return f.ID == m.ID })
 			})...)
 		}
-		return loaded{func() {
+		return func() {
 			v.rows.set(memoryRows(found))
 			v.empty = "Nothing here yet."
 			if err != nil {
 				v.empty = err.Error()
 			}
-		}}
-	}
+		}
+	})
 }
 
-func (v *listView) update(msg tea.KeyPressMsg) tea.Cmd {
+func (v *listView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	switch k := msg.String(); k {
 	case "enter":
-		return openRow(v.client, v.rows.current())
+		return openRow(v.client, v.rows.current()), nil
 	case "f":
 		if v.tag == "" {
-			return send(push{newFind(v.client)})
+			return push{newFind(v.client)}, nil
 		}
 	case "a":
 		var c memory.Content
 		if v.tag != "" {
 			c.Fact = "#" + v.tag
 		}
-		return send(edit{draft{verb: "add", original: template(c)}})
+		return edit{draft{verb: "add", original: template(c)}}, nil
 	default:
 		v.rows.move(k)
 	}
-	return nil
+	return nil, nil
 }
 
 func (v *listView) keys() []key {
@@ -95,9 +96,18 @@ func (v *listView) keys() []key {
 
 func (v *listView) render(width, height int, th theme) string {
 	if len(v.rows.items) == 0 {
-		return margin + th.dim.Render(v.empty)
+		return message(v.empty, width, th)
 	}
 	return v.rows.render(width, height, th)
+}
+
+// message says why there is nothing to show.
+func message(text string, width int, th theme) string {
+	var lines []string
+	for _, line := range wrap(text, width-2*len(margin)) {
+		lines = append(lines, margin+th.dim.Render(line))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func memoryRows(memories []memory.Memory) []row {
@@ -120,11 +130,11 @@ func level(m memory.Memory) memory.Importance {
 	return m.Importance
 }
 
-func openRow(c *client.Client, r *row) tea.Cmd {
+func openRow(c *client.Client, r *row) tea.Msg {
 	if r == nil {
 		return nil
 	}
-	return send(push{newMemory(c, r.id)})
+	return push{newMemory(c, r.id)}
 }
 
 // findView searches as the person types. A query that is only a tag lists
@@ -133,6 +143,7 @@ type findView struct {
 	client *client.Client
 	input  textinput.Model
 	rows   rows
+	loads  loads
 	empty  string
 }
 
@@ -161,7 +172,7 @@ func (v *findView) load() tea.Cmd {
 		return nil
 	}
 	part, tags := onTags(query)
-	return func() tea.Msg {
+	return v.loads.run(func() func() {
 		var items []row
 		var words []string
 		var err error
@@ -174,7 +185,7 @@ func (v *findView) load() tea.Cmd {
 			found, err = v.client.Find(query, maxListed)
 			items, words = memoryRows(found), strings.Fields(memory.WithoutTags(query))
 		}
-		return loaded{func() {
+		return func() {
 			if query != v.input.Value() {
 				return // the person kept typing
 			}
@@ -183,8 +194,8 @@ func (v *findView) load() tea.Cmd {
 				v.empty = err.Error()
 			}
 			v.rows.set(items)
-		}}
-	}
+		}
+	})
 }
 
 // tagRows indents subtags under their parent, which the daemon sends first.
@@ -205,31 +216,31 @@ func tagRows(tags []memory.Tag, part string) []row {
 	return items
 }
 
-func (v *findView) update(msg tea.KeyPressMsg) tea.Cmd {
+func (v *findView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	if msg.String() == "enter" {
 		cur := v.rows.current()
 		if cur != nil && cur.quiet {
-			return send(push{newList(v.client, cur.id)})
+			return push{newList(v.client, cur.id)}, nil
 		}
-		return openRow(v.client, cur)
+		return openRow(v.client, cur), nil
 	}
 	if v.rows.move(msg.String()) {
-		return nil
+		return nil, nil
 	}
 	before := v.input.Value()
 	var cmd tea.Cmd
 	v.input, cmd = v.input.Update(msg)
 	if v.input.Value() == before {
-		return cmd
+		return nil, cmd
 	}
 	v.rows.cursor, v.rows.offset = 0, 0
-	v.rows.items = nil // a new query starts from its best result
-	return tea.Batch(cmd, v.load())
+	v.rows.items, v.empty = nil, "" // a new query starts from its best result
+	return nil, tea.Batch(cmd, v.load())
 }
 
 func (v *findView) paste(msg tea.PasteMsg) tea.Cmd {
 	v.input, _ = v.input.Update(msg)
-	v.rows.items = nil
+	v.rows.items, v.empty = nil, ""
 	return v.load()
 }
 
@@ -244,7 +255,7 @@ func (v *findView) render(width, height int, th theme) string {
 	v.input.SetWidth(width - 2*len(margin) - 4)
 	field := margin + th.dim.Render(iconSearch) + "  " + v.input.View() + "\n\n"
 	if len(v.rows.items) == 0 {
-		return field + margin + th.dim.Render(v.empty)
+		return field + message(v.empty, width, th)
 	}
 	return field + v.rows.render(width, height-2, th)
 }
@@ -256,6 +267,7 @@ type memoryView struct {
 	id     string
 	memory memory.Full
 	rows   rows
+	loads  loads
 	err    error
 }
 
@@ -269,9 +281,9 @@ func (v *memoryView) title() string {
 }
 
 func (v *memoryView) load() tea.Cmd {
-	return func() tea.Msg {
+	return v.loads.run(func() func() {
 		m, err := v.client.Get(v.id)
-		return loaded{func() {
+		return func() {
 			if v.err = err; err != nil {
 				v.rows.set(nil)
 				return
@@ -286,28 +298,28 @@ func (v *memoryView) load() tea.Cmd {
 				items = append(items, row{id: ref.ID, icon: iconLink, body: fact})
 			}
 			v.rows.set(items)
-		}}
-	}
+		}
+	})
 }
 
 // onRef reports whether a reference is selected, not the memory itself.
 func (v *memoryView) onRef() bool { return v.rows.cursor > 0 }
 
-func (v *memoryView) update(msg tea.KeyPressMsg) tea.Cmd {
+func (v *memoryView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	k := msg.String()
 	if v.rows.move(k) || v.rows.current() == nil {
-		return nil
+		return nil, nil
 	}
 	switch {
 	case v.onRef() && k == "enter":
-		return openRow(v.client, v.rows.current())
+		return openRow(v.client, v.rows.current()), nil
 	case v.onRef():
 	case k == "e":
-		return send(edit{draft{verb: "edit", id: v.id, revision: v.memory.Revision, original: template(v.memory.Content)}})
+		return edit{draft{verb: "edit", id: v.id, revision: v.memory.Revision, original: template(v.memory.Content)}}, nil
 	case k == "d":
-		return send(remove{v.id})
+		return remove{v.id}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 func (v *memoryView) keys() []key {
@@ -317,12 +329,16 @@ func (v *memoryView) keys() []key {
 	case v.onRef():
 		return []key{{"enter", "open"}}
 	}
-	return []key{{"e", "edit"}, {"d", "delete"}}
+	keys := []key{{"e", "edit"}, {"d", "delete"}}
+	if v.rows.below > 0 {
+		keys = append([]key{{"down", "more"}}, keys...)
+	}
+	return keys
 }
 
 func (v *memoryView) render(width, height int, th theme) string {
 	if v.err != nil {
-		return margin + th.dim.Render(v.err.Error())
+		return message(v.err.Error(), width, th)
 	}
 	return v.rows.render(width, height, th)
 }
@@ -332,6 +348,8 @@ type problemView struct {
 	draft   draft
 	err     error
 	current *memory.Memory // the revision that an edit conflicts with
+	offset  int            // first visible line
+	below   int            // lines out of sight after the visible ones
 }
 
 func newProblem(d draft, err error) *problemView {
@@ -353,22 +371,31 @@ func (v *problemView) canSave() bool {
 	return v.current != nil || !errors.As(v.err, &failure)
 }
 
-func (v *problemView) update(msg tea.KeyPressMsg) tea.Cmd {
+func (v *problemView) update(msg tea.KeyPressMsg) (tea.Msg, tea.Cmd) {
 	switch msg.String() {
+	case "up":
+		v.offset = max(0, v.offset-1)
+	case "down":
+		if v.below > 0 {
+			v.offset, v.below = v.offset+1, v.below-1
+		}
 	case "e":
-		return send(edit{v.draft})
+		return edit{v.draft}, nil
 	case "s":
 		if v.canSave() {
-			return send(retry{v.draft})
+			return retry{v.draft}, nil
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (v *problemView) keys() []key {
 	keys := []key{{"e", "edit"}}
 	if v.canSave() {
 		keys = append(keys, key{"s", "save"})
+	}
+	if v.below > 0 {
+		keys = append([]key{{"down", "more"}}, keys...)
 	}
 	return keys
 }
@@ -413,7 +440,13 @@ func (v *problemView) render(width, height int, th theme) string {
 			write(th.bad.Render(line))
 		}
 	}
-	return strings.Join(out, "\n")
+	for len(out) > 0 && out[len(out)-1] == margin {
+		out = out[:len(out)-1]
+	}
+	v.offset = max(0, min(v.offset, len(out)-height))
+	end := min(len(out), v.offset+height)
+	v.below = len(out) - end
+	return strings.Join(out[v.offset:end], "\n")
 }
 
 // fitting returns how many bytes of text are within limit.

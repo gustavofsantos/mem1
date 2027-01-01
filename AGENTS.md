@@ -16,3 +16,8 @@
 Check with `go vet ./... && go test ./...`. `cmd/m1/main_test.go` runs the real
 command and daemon. To try the interface on throwaway data:
 `MEM1_DIR=$(mktemp -d) go run ./cmd/m1`
+
+`internal/screen` runs the interface in a terminal without a window. Use it from
+a script with `go run ./internal/screen/drive` (its first lines say how), or in
+`cmd/m1/tui_test.go`. After a change to the interface, try more random sessions:
+`go test ./cmd/m1 -run Stress -seeds 40`
