@@ -1,0 +1,35 @@
+NAME
+    m1 add - save a memory, read from stdin; prints its id
+
+    Find before you add: if a memory already says it, edit that one.
+
+TEXT
+    Fact      The first paragraph: one sentence, at most 140 characters, that
+              makes sense without this session. Searches show only it.
+    Details   Optional, after an empty line, at most 600 characters: why,
+              evidence, when it does not hold.
+    #tag      Files the memory. #checkout/charge is also in #checkout.
+              Use the tags that exist: m1 find "#".
+    [[id]]    Refers to another memory.
+
+    Leave out what the code or git history already says, progress on the
+    current task, and anything secret, such as passwords and keys.
+
+OPTIONS
+    --importance <level>
+        normal      the default
+        high        weighs on decisions about its subject; comes first in the
+                    searches it matches
+        critical    ignoring it does harm; on top of every search while it
+                    applies, at most 5 at the same time
+    --from <date>, --until <date>, --rrule <rule>
+        The days it applies. See: m1 guide dates
+
+EXAMPLE
+    Keep the quotes in 'EOF', or the shell will run what is between backticks.
+
+m1 add --importance high <<'EOF'
+Charge is idempotent by order key, not by customer key. #checkout/charge
+
+One customer can place two identical orders within a minute.
+EOF

@@ -2,7 +2,7 @@
 package cli
 
 import (
-	_ "embed"
+	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -20,10 +20,11 @@ import (
 	"github.com/gustavofsantos/mem1/internal/tui"
 )
 
-// guide is the manual page: all an agent needs to know.
+// guide holds the manual. Agents read guide.txt at the start of every
+// session, so it only says what there is and points to the other pages.
 //
-//go:embed guide.txt
-var guide string
+//go:embed guide/*.txt
+var guide embed.FS
 
 // maxInput is far above any valid text; it only stops a runaway pipe.
 const maxInput = 256 << 10
@@ -47,7 +48,7 @@ func run(args []string) error {
 	}
 	if len(args) == 0 {
 		if harness() != "" || !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
-			return printGuide(dir)
+			return printGuide(dir, nil)
 		}
 		c, err := client.Connect(dir)
 		if err != nil {
@@ -59,13 +60,16 @@ func run(args []string) error {
 	verb, args := args[0], args[1:]
 	switch verb {
 	case "guide", "help", "-h", "--help":
-		return printGuide(dir)
+		return printGuide(dir, args)
 	case "daemon": // started by the client; people and agents never need it
 		return daemon.Run(dir, daemon.IdleTimeout)
 	}
 	command, ok := commands[verb]
 	if !ok {
-		return fmt.Errorf("unknown command %q. See them all with: mem1 guide", verb)
+		return fmt.Errorf("unknown command %q. See them all with: m1 guide", verb)
+	}
+	if slices.Contains(args, "--help") || slices.Contains(args, "-h") {
+		return printGuide(dir, []string{verb})
 	}
 	return command(dir, args)
 }
@@ -163,7 +167,7 @@ var commands = map[string]func(dir string, args []string) error{
 	"find": func(dir string, args []string) error {
 		query := strings.TrimSpace(strings.Join(args, " "))
 		if strings.HasPrefix(query, "--") {
-			return errors.New(`find has no options. Use: mem1 find "words #tag"`)
+			return errors.New(`find has no options. Use: m1 find "words #tag". See: m1 guide find`)
 		}
 		c, err := client.Connect(dir)
 		if err != nil {
@@ -198,19 +202,32 @@ var commands = map[string]func(dir string, args []string) error{
 		out.section(title, found[:min(len(found), maxResults)])
 		switch {
 		case !any && query == "":
-			out.note("Nothing here yet. Save the first memory with: mem1 add")
+			out.note("Nothing here yet. Save the first memory with: m1 add")
 		case !any:
-			out.note(`Nothing found. See the tags in use with: mem1 find "#"`)
+			out.note(`Nothing found. See the tags in use with: m1 find "#"`)
 		case len(found) > maxResults:
-			out.note("There are more. Add words or a #tag to narrow it down.")
+			out.note("There are more. Use fewer words or add a #tag to narrow it down.")
 		}
 		return nil
 	},
 }
 
-// printGuide prints the manual and what an agent must know today.
-func printGuide(dir string) error {
-	fmt.Print(guide)
+// printGuide prints one page of the manual. The first one, when none is named,
+// ends with what an agent must know today.
+func printGuide(dir string, pages []string) error {
+	if len(pages) > 0 {
+		page, err := guide.ReadFile("guide/" + pages[0] + ".txt")
+		if err != nil || len(pages) > 1 {
+			return fmt.Errorf("the guide has no page %q. Its pages are find, show, add, edit, delete and dates", strings.Join(pages, " "))
+		}
+		_, err = os.Stdout.Write(page)
+		return err
+	}
+	page, err := guide.ReadFile("guide/guide.txt")
+	if err != nil {
+		return err
+	}
+	os.Stdout.Write(page)
 	c, err := client.Connect(dir)
 	if err != nil {
 		return err
@@ -246,7 +263,7 @@ func options(verb string, args []string) (change memory.Change, rest []string, e
 	}
 	for {
 		if err := flags.Parse(args); err != nil {
-			return change, nil, fmt.Errorf("%w\nThe options of %s are --importance, --from, --until and --rrule. See: mem1 guide", err, verb)
+			return change, nil, fmt.Errorf("%w\nThe options of %s are --importance, --from, --until and --rrule. See: m1 guide %s", err, verb, verb)
 		}
 		if flags.NArg() == 0 {
 			return change, rest, nil
@@ -262,7 +279,7 @@ func setText(change *memory.Change, text string) {
 
 func oneID(verb string, args []string) (string, error) {
 	if len(args) != 1 {
-		return "", fmt.Errorf("%s takes one id: mem1 %s k3f9x2", verb, verb)
+		return "", fmt.Errorf("%s takes one id: m1 %s k3f9x2", verb, verb)
 	}
 	// Agents copy ids along with the marks around them.
 	return strings.ToLower(strings.Trim(args[0], "![]")), nil
@@ -283,15 +300,15 @@ func readText(command string) (string, error) {
 }
 
 // stdinUsage explains the only way to pass text. As an argument, the shell
-// would run anything between backticks before mem1 could see it.
+// would run anything between backticks before m1 could see it.
 func stdinUsage(command string) error {
-	return fmt.Errorf("the text comes from stdin:\n\nmem1 %s <<'EOF'\nThe fact, in one sentence. #tag\n\nDetails, if needed.\nEOF", command)
+	return fmt.Errorf("the text comes from stdin:\n\nm1 %s <<'EOF'\nThe fact, in one sentence. #tag\n\nDetails, if needed.\nEOF", command)
 }
 
 func explain(err error, id string) error {
 	var failure *api.Error
 	if errors.As(err, &failure) && failure.Message == "memory not found" {
-		return fmt.Errorf("no memory has the id %q. Search with: mem1 find", id)
+		return fmt.Errorf("no memory has the id %q. Search with: m1 find", id)
 	}
 	return err
 }

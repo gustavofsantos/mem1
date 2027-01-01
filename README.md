@@ -12,12 +12,16 @@ Needs Go 1.27 or newer. The interface uses [Nerd Font](https://www.nerdfonts.com
 
 ```sh
 git clone https://github.com/gustavofsantos/mem1
-cd mem1 && go install .
+cd mem1 && go install ./cmd/m1
 ```
+
+The command is `m1`. It was `mem1` before: your memories stay where they are,
+but delete the old binary (`rm "$(which mem1)"`) and change `mem1 guide` to
+`m1 guide` in the instructions of your agents.
 
 ## For you
 
-Run `mem1`. The line at the bottom always shows the keys that work where you
+Run `m1`. The line at the bottom always shows the keys that work where you
 are; `esc` goes back.
 
 Writing opens your editor: `$VISUAL`, `$EDITOR`, or else Neovim if it is
@@ -28,31 +32,50 @@ Colors come from your terminal theme.
 
 ## For agents
 
-`mem1 guide` prints a manual page with all an agent needs to know: the
-commands, when to use them and how to write. Tell your agent to read it, in the
-`CLAUDE.local.md`, `CLAUDE.md` or `AGENTS.md` of each project:
+Agents learn m1 a little at a time, to spend few tokens. `m1 guide` is one
+short page: when to use the memory, the commands, and what matters today. It
+points to a page for each command, such as `m1 guide add`, which is also what
+`m1 add --help` prints.
+
+In Claude Code, a hook shows that page at the start of every session, and a
+permission lets Claude use the memory without asking you each time. Put both
+in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "m1 guide" }] }
+    ]
+  },
+  "permissions": { "allow": ["Bash(m1 *)"] }
+}
+```
+
+For other agents, add this line to the `AGENTS.md` of each project:
 
 ```
-Run `mem1 guide` before you start a task, and follow it.
+Run `m1 guide` before you start a task, and follow it.
 ```
 
 These are all the commands:
 
 ```
-mem1 find [query]         search; "#tag" filters, "#" lists tags
-mem1 show <id>            one memory, with its details and references
-mem1 add [options]        save a memory, read from stdin; prints its id
-mem1 edit <id> [options]  change a memory; text from stdin, if any
-mem1 delete <id>          remove a memory
+m1 find [query]         search; "#tag" filters, "#" lists tags
+m1 show <id>            one memory, with its details and references
+m1 add [options]        save a memory, read from stdin; prints its id
+m1 edit <id> [options]  change a memory; text from stdin, if any
+m1 delete <id>          remove a memory
+m1 guide [page]         the manual, one page at a time
 ```
 
-mem1 recognizes Claude Code, Cursor, Codex and Gemini CLI from the variables
+m1 recognizes Claude Code, Cursor, Codex and Gemini CLI from the variables
 they set, and marks what they write.
 
 ## What a memory is
 
 ```sh
-mem1 add --importance critical --from 2027-01-04 --until 2027-01-15 <<'EOF'
+m1 add --importance critical --from 2027-01-04 --until 2027-01-15 <<'EOF'
 Production is in code freeze: no deploys or changes. #production
 
 Month-end closing depends on a stable release.
@@ -62,7 +85,7 @@ EOF
 - **Fact**: the first paragraph, at most 140 characters. Searches show only it.
 - **Details**: the rest, optional, at most 600 characters.
 - **Tags**: `#checkout/charge` is also found as `#checkout`.
-- **References**: `[[k3f9x2]]` refers to another memory; `mem1 show` prints its
+- **References**: `[[k3f9x2]]` refers to another memory; `m1 show` prints its
   current fact.
 - **Importance**: `normal`, `high` (first in the searches it matches) or
   `critical` (on top of every search while it applies, at most 5 at a time).

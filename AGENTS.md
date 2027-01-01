@@ -13,6 +13,6 @@
 - What agents set is an explicit option, never a convention inside the text.
 - Errors say what to do next; agents learn the tool from them.
 
-Check with `go vet ./... && go test ./...`. `main_test.go` runs the real
+Check with `go vet ./... && go test ./...`. `cmd/m1/main_test.go` runs the real
 command and daemon. To try the interface on throwaway data:
-`MEM1_DIR=$(mktemp -d) go run .`
+`MEM1_DIR=$(mktemp -d) go run ./cmd/m1`

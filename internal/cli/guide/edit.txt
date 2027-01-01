@@ -1,0 +1,17 @@
+NAME
+    m1 edit - change a memory; prints its id
+
+    Text from stdin, if any, replaces all of its text, details included: see
+    it first with m1 show <id>. Options that you do not give keep their value.
+    The text and the options are those of add. See: m1 guide add
+
+EXAMPLES
+    Only the options:
+
+m1 edit k3f9x2 --importance normal --until none </dev/null
+
+    The text:
+
+m1 edit k3f9x2 <<'EOF'
+Charge is idempotent by order key since v2. #checkout/charge
+EOF

@@ -1,0 +1,20 @@
+NAME
+    m1 find - search the memories
+
+QUERY
+    m1 find "retry charge"    any of the words may match; a memory that has
+                              more of them tends to come first
+    m1 find "#checkout"       only this tag and its subtags
+    m1 find "#checkout retry" both
+    m1 find "#"               the tags in use
+    m1 find                   the latest, and the dates that are near
+
+    Quote the query: the shell drops what follows a bare #. Words match as
+    they are written, not by meaning, so try synonyms before you give up.
+
+OUTPUT
+    One memory per line: id · importance, if not normal · when it applies, if
+    not always · fact. At most 10 results.
+
+    CRITICAL  Applies today. Printed by every search: follow it.
+    [more]    The memory has details: m1 show <id>.

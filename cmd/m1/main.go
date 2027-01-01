@@ -1,4 +1,4 @@
-// mem1 is a local memory shared by you and your agents.
+// m1 is the command of mem1, a local memory shared by you and your agents.
 package main
 
 import (

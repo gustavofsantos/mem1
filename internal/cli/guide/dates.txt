@@ -1,0 +1,23 @@
+NAME
+    dates - when a memory applies
+
+    These are options of add and edit. Without them, a memory always applies.
+
+OPTIONS
+    --from <date>, --until <date>
+        The first and the last day it applies, such as 2027-01-15.
+    --rrule <rule>
+        The days it repeats on, as an RFC 5545 rule:
+          April 7                 FREQ=YEARLY;BYMONTH=4;BYMONTHDAY=7
+          day 12 of each month    FREQ=MONTHLY;BYMONTHDAY=12
+          last day of the month   FREQ=MONTHLY;BYMONTHDAY=-1
+          every Friday            FREQ=WEEKLY;BYDAY=FR
+        For a range of days, list them: BYMONTHDAY=20,21,22
+    The value none clears any of them.
+
+EXAMPLES
+m1 add --importance critical --from 2027-01-04 --until 2027-01-15 <<'EOF'
+Production is in code freeze: no deploys or changes. #production
+EOF
+
+m1 edit k3f9x2 --until 2027-01-22 </dev/null
