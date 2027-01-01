@@ -1,29 +1,25 @@
 #!/bin/sh
-# Builds the archives of a release into dist/. The version is the tag of the
-# current commit: Go reads it from git and puts it in the command.
+# Builds the archives of the current commit into dist/. Go takes the version from
+# git: the tag v0.1.0, or for a commit without one, 0.1.1-0.<date>-<commit>.
 set -eu
 cd "$(dirname "$0")"
 
-tag=$(git describe --tags --exact-match --match 'v*') || {
-	echo "error: this commit has no version tag. Create one first: git tag v0.1.0" >&2
-	exit 1
-}
-[ -f LICENSE ] || {
-	echo "error: there is no LICENSE, and the archives must include it" >&2
-	exit 1
-}
 rm -rf dist
 mkdir dist
 
 for platform in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
 	export GOOS="${platform%-*}" GOARCH="${platform#*-}" CGO_ENABLED=0
-	name="mem1-${tag#v}-$platform"
-	mkdir "dist/$name"
-	go build -trimpath -ldflags "-s -w" -o "dist/$name/m1" ./cmd/m1
-	go version -m "dist/$name/m1" | grep -q "^	mod	.*	$tag	" || {
-		echo "error: the command does not say it is $tag. Commit or undo your changes and try again" >&2
+	go build -trimpath -ldflags "-s -w" -o dist/m1 ./cmd/m1
+	version=$(go version -m dist/m1 | awk '$1 == "mod" { print substr($3, 2) }')
+	case $version in
+	*+dirty)
+		echo "error: there are changes that are not in a commit. Commit or undo them and try again" >&2
 		exit 1
-	}
+		;;
+	esac
+	name="mem1-$version-$platform"
+	mkdir "dist/$name"
+	mv dist/m1 "dist/$name"
 	cp LICENSE README.md "dist/$name"
 
 	# The licenses of what is compiled into the command ask to go with it.

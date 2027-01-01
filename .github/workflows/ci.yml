@@ -1,9 +1,9 @@
 name: CI
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
-  workflow_call: # release.yml runs it first
+  workflow_call: # release.yml runs it for main and for version tags
 permissions:
   contents: read
 jobs:

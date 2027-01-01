@@ -29,5 +29,5 @@ fuzz: ## random input for the validity and the store (FUZZTIME=1m each)
 	go test ./internal/memory -fuzz FuzzValidity -fuzztime $(FUZZTIME)
 	go test ./internal/store -fuzz FuzzStore -fuzztime $(FUZZTIME)
 
-dist: ## the archives of the release that the current commit is tagged as
+dist: ## the archives of a release, from the current commit
 	./dist.sh

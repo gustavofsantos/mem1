@@ -1,10 +1,13 @@
-# A version tag becomes a draft release. RELEASING.md has the steps.
+# Each change to main becomes a nightly, and a version tag becomes a draft
+# release. RELEASING.md has the steps.
 name: Release
 on:
   push:
+    branches: [main]
     tags: ["v*"]
 permissions:
   contents: read
+concurrency: release-${{ github.ref }} # of many changes at once, the last one counts
 jobs:
   ci:
     uses: ./.github/workflows/ci.yml
@@ -26,6 +29,9 @@ jobs:
           go-version-file: go.mod
           cache: false # nothing that another workflow left goes into a release
       - run: make dist
+      - name: The version is the tag
+        if: github.ref_type == 'tag'
+        run: test -f "dist/mem1-${GITHUB_REF_NAME#v}-linux-amd64.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
@@ -33,10 +39,13 @@ jobs:
           if-no-files-found: error
 
   # Can write to the repository, so it runs nothing from it.
-  draft:
+  publish:
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     permissions:
       contents: write
       id-token: write
@@ -49,7 +58,25 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*.tar.gz
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Draft the release
+        if: github.ref_type == 'tag'
+        run: |
+          # Without this, the notes could start from a nightly.
+          last=$(gh release view --json tagName --jq .tagName || true)
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "$GITHUB_REF_NAME" --generate-notes ${last:+--notes-start-tag "$last"}
+      - name: Publish the nightly
+        if: github.ref_type == 'branch'
+        run: |
+          file=$(basename dist/*-linux-amd64.tar.gz)
+          version=${file#mem1-} version=${version%-linux-amd64.tar.gz}
+          gh release create "nightly-$version" dist/* --prerelease --latest=false \
+            --target "$GITHUB_SHA" --title "Nightly $version" \
+            --notes "What was in main at $GITHUB_SHA. It can have bugs, and can change mem1.db so that the last release no longer opens it."
+      - name: Delete all but the 10 newest nightlies
+        if: github.ref_type == 'branch'
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,publishedAt --jq '
+            map(select(.isPrerelease and (.tagName | startswith("nightly-"))))
+            | sort_by(.publishedAt) | reverse | .[10:][].tagName' |
+            while read -r tag; do gh release delete "$tag" --cleanup-tag --yes; done
