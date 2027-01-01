@@ -17,10 +17,12 @@ drive: ## use the interface from a script, on throwaway data: make drive < scrip
 	@dir=$$(mktemp -d) && go build -o $$dir/m1 ./cmd/m1 && \
 		MEM1_DIR=$$dir go run ./internal/screen/drive $$dir/m1
 
-check: vuln ## what CI checks: format, vet, tests, vulnerabilities and the Windows build
+check: vuln ## what CI checks: format, vet, tests, vulnerabilities, macOS and Windows
 	@files=$$(gofmt -l .) && test -z "$$files" || { echo "run gofmt -w on: $$files"; exit 1; }
 	go vet ./...
 	go test ./...
+	GOOS=darwin go vet ./...
+	GOOS=darwin go test -exec true ./... # only compiles them
 	GOOS=windows go build -o /dev/null ./cmd/m1
 
 vuln: ## known vulnerabilities in the code that m1 calls; needs the network
