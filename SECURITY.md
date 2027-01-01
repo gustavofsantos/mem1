@@ -5,7 +5,7 @@ To report a vulnerability, use
 Do not open an issue: issues are public.
 
 Say what an attacker can do, how to reproduce it, and the output of `uname -a`
-and `git rev-parse HEAD`. Use made-up memories, never your own.
+and `m1 --version`. Use made-up memories, never your own.
 
 Only the latest code in `main` receives fixes.
 
