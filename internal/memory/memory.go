@@ -104,10 +104,12 @@ type Memory struct {
 	Deleted   bool      `json:"deleted,omitempty"`
 }
 
-// Full is a memory and the memories that its Refs name.
+// Full is a memory, the memories that its Refs name and the ones in use whose
+// Refs name it.
 type Full struct {
 	Memory
 	References []Memory `json:"references,omitempty"`
+	ReferredBy []Memory `json:"referred_by,omitempty"`
 }
 
 // Notices are the memories that should be seen without being searched for.

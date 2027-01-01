@@ -6,22 +6,14 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
-// Nerd Font icons. Always follow one with a space: in some patched fonts
-// they are wider than one cell.
-const (
-	iconSearch = "\uf002"
-	iconNext   = "\uf054"
-	iconMore   = "\uf036" // has details
-	iconLink   = "\uf0c1"
-	iconAgent  = "\U000f06a9"
-)
-
-// theme has no colors of its own. Accents are the terminal's yellow and red,
-// and the quiet tones are mixed from its foreground and background.
+// theme has no colors of its own. Accents are the terminal's blue, yellow, red
+// and green, and the quiet tones are mixed from its foreground and background.
 type theme struct {
-	fg, bg                       color.Color // nil until the terminal tells
-	text, dim, accent, bad, line lipgloss.Style
-	selected                     func(lipgloss.Style) lipgloss.Style
+	fg, bg                            color.Color // nil until the terminal tells
+	text, dim, line                   lipgloss.Style
+	label, high, critical, fresh, bad lipgloss.Style
+	match                             lipgloss.Style
+	selected                          func(lipgloss.Style) lipgloss.Style
 }
 
 func newTheme(fg, bg color.Color) theme {
@@ -30,9 +22,13 @@ func newTheme(fg, bg color.Color) theme {
 		fg: fg, bg: bg,
 		text:     plain,
 		dim:      plain.Faint(true),
-		accent:   plain.Foreground(lipgloss.Yellow).Bold(true),
-		bad:      plain.Foreground(lipgloss.Red),
 		line:     plain.Faint(true),
+		label:    plain.Foreground(lipgloss.Blue).Bold(true),
+		high:     plain.Foreground(lipgloss.Yellow).Bold(true),
+		critical: plain.Foreground(lipgloss.Red).Bold(true),
+		fresh:    plain.Foreground(lipgloss.Green).Bold(true),
+		bad:      plain.Foreground(lipgloss.Red),
+		match:    plain.Bold(true).Underline(true),
 		selected: func(s lipgloss.Style) lipgloss.Style { return s.Reverse(true) },
 	}
 	if fg != nil && bg != nil {

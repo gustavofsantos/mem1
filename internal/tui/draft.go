@@ -93,9 +93,24 @@ func (d draft) text() string {
 // have options instead.
 var fields = []string{"Importance", "From", "Until", "RRule", "Refs"}
 
+func fieldValues(c memory.Content) []string {
+	return []string{c.Importance.String(), c.From, c.Until, c.RRule, c.Refs}
+}
+
+// fieldsOf returns the fields of a memory that have a value, as set does.
+func fieldsOf(c memory.Content) []string {
+	var set []string
+	for i, value := range fieldValues(c) {
+		if value != "" {
+			set = append(set, fields[i]+": "+value)
+		}
+	}
+	return set
+}
+
 // template writes a memory the way read takes it.
 func template(c memory.Content) string {
-	values := []string{c.Importance.String(), c.From, c.Until, c.RRule, c.Refs}
+	values := fieldValues(c)
 	text := c.Text() + "\n\n\n"
 	if c.Details != "" {
 		text = c.Text() + "\n\n"

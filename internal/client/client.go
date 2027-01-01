@@ -211,7 +211,7 @@ func (c *Client) Restore(id string) error {
 	return c.call("POST", "/memories/"+url.PathEscape(id)+"/restore", nil, nil)
 }
 
-// Get returns a memory and the ones it refers to.
+// Get returns a memory, the ones it refers to and the ones that refer to it.
 func (c *Client) Get(id string) (memory.Full, error) {
 	var out memory.Full
 	err := c.call("GET", "/memories/"+url.PathEscape(id), nil, &out)

@@ -128,12 +128,12 @@ func TestInterfaceReachesAllTheText(t *testing.T) {
 	m.ok("A tall memory\n\n"+details.String(), "add")
 	u := m.open(80, 24)
 	u.enter()
-	u.wait("down more")
+	u.wait("more below")
 	for range 60 {
 		u.press("down")
 	}
 	u.wait("line 60")
-	if strings.Contains(u.settle(), "down more") {
+	if strings.Contains(u.settle(), "more below") {
 		t.Error("offers more at the end")
 	}
 	for range 60 {
@@ -149,6 +149,50 @@ func TestInterfaceReachesAllTheText(t *testing.T) {
 		u.press("down")
 	}
 	u.wait("99 over")
+}
+
+func TestInterfaceFiltersAndUndoes(t *testing.T) {
+	m := setup(t)
+	id := strings.TrimSpace(m.ok("Checkout needs Docker #tests", "add"))
+	m.ok("Refunds need approval #money", "add", "--ref", id)
+	u := m.open(80, 24)
+	u.wait("Refunds need")
+
+	u.press("f", "c", "h", "k", "t")
+	u.wait("1 of 2")
+	u.press("enter", "enter")
+	u.wait("Referred to by 1")
+	u.press("down", "enter")
+	u.wait("Refers to 1")
+	u.press("esc", "esc", "esc")
+	u.wait("none")
+
+	// A tag opens what has it.
+	u.press("f", "#", "enter", "enter")
+	u.wait("#money")
+	u.press("esc")
+	u.wait("none")
+
+	// Deleted rows stay where they are, and come back from the last one.
+	u.press("down", "d")
+	u.wait("1 deleted, 1 memory refers to it")
+	u.press("up", "d")
+	u.wait("2 deleted")
+	u.press("ctrl+z")
+	u.wait("1 deleted")
+	u.press("ctrl+z")
+	u.wait("Memories:    2")
+
+	// What others write waits.
+	m.exec("Something else", "add")
+	u.wait("1 new memory   g show")
+	if strings.Contains(u.Text(), "Something else") {
+		t.Error("the list moved")
+	}
+	u.press("g")
+	u.wait("Something else")
+	u.press("?")
+	u.wait("Everywhere")
 }
 
 func TestInterfaceInATinyTerminal(t *testing.T) {
@@ -379,7 +423,7 @@ func stress(t *testing.T, seed uint64) {
 		t.Fatalf("%s\nlast steps: %s\nscreen:\n%s\n%s", fmt.Sprintf(format, args...),
 			strings.Join(steps[max(0, len(steps)-12):], ", "), u.Text(), m.panics())
 	}
-	keys := []string{"up", "down", "down", "enter", "enter", "f", "a", "e", "d", "s", "ctrl+z", "#", "x", " ", "backspace", "left", "home", "delete", "tab", "pgdown"}
+	keys := []string{"up", "down", "down", "enter", "enter", "f", "a", "e", "d", "s", "ctrl+z", "#", "x", " ", "backspace", "left", "home", "delete", "tab", "pgdown", "c", "g", "?", "?"}
 	for range 120 {
 		step := ""
 		switch n := rnd.IntN(20); {
@@ -476,14 +520,13 @@ func checkFrame(text string, width, height int) string {
 	if width < 20 || height < 6 {
 		return ""
 	}
-	rule := strings.Repeat("─", min(width, 80))
 	switch {
 	case len(lines) != height:
 		return fmt.Sprintf("%d lines on a screen of %d", len(lines), height)
 	case strings.TrimSpace(lines[0]) == "":
 		return "no header"
-	case strings.TrimSpace(lines[1]) != rule:
-		return "the rule is broken"
+	case !strings.HasPrefix(strings.TrimSpace(lines[1]), "Filter:") && !strings.HasPrefix(strings.TrimSpace(lines[1]), "Tags:") && !strings.HasPrefix(strings.TrimSpace(lines[1]), "Changed by:"):
+		return "no second field"
 	case strings.TrimSpace(lines[height-1]) == "":
 		return "no footer"
 	case strings.Contains(text, "http://"):

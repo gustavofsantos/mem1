@@ -3,6 +3,7 @@ package tui
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,30 +13,18 @@ import (
 	"github.com/gustavofsantos/mem1/internal/memory"
 )
 
-func TestHeaderDropsTheOldestViews(t *testing.T) {
-	a := newApp(nil, "")
-	for range 5 {
-		v := newMemory(nil, "k3f9x2")
-		v.memory.Fact = "A title that is far too long for one crumb"
-		a.stack = append(a.stack, v)
-	}
-	got := ansi.Strip(a.header(76))
-	if ansi.StringWidth(got) > 76 || !strings.HasPrefix(got, "… ") || strings.Contains(got, "recent") {
-		t.Errorf("header = %q", got)
-	}
-}
-
 func TestRowsKeepTheSelectionVisible(t *testing.T) {
 	var r rows
 	var items []row
 	for _, id := range strings.Split("abcdefghij", "") {
-		items = append(items, row{id: id, left: "now", body: "body " + id})
+		items = append(items, row{id: id, text: "body " + id})
 	}
+	items[0].heading, items[5].heading = "First", "Second"
 	r.set(items)
 	for range 20 {
 		r.move("down")
 	}
-	got := ansi.Strip(r.render(40, 7, newTheme(nil, nil)))
+	got := ansi.Strip(r.render(40, 7, newTheme(nil, nil), true))
 	if !strings.Contains(got, "body j") || strings.Count(got, "\n") > 6 {
 		t.Errorf("rendered:\n%s", got)
 	}
@@ -44,18 +33,130 @@ func TestRowsKeepTheSelectionVisible(t *testing.T) {
 	if r.current().id != "j" {
 		t.Errorf("selected %q", r.current().id)
 	}
+	for range 20 {
+		r.move("up")
+	}
+	r.items = items
+	if got := ansi.Strip(r.render(40, 7, newTheme(nil, nil), true)); !strings.Contains(got, "First") || r.hidden != 5 {
+		t.Errorf("%d hidden:\n%s", r.hidden, got)
+	}
 	r.set(nil)
-	if r.current() != nil || r.render(40, 7, newTheme(nil, nil)) != "" {
+	if r.current() != nil || r.render(40, 7, newTheme(nil, nil), true) != "" {
 		t.Error("an empty list has a selection")
 	}
 }
 
 func TestRowsFillTheWidth(t *testing.T) {
-	r := row{level: memory.Critical, left: "now", right: "abc123", icon: iconLink, title: "ação", body: "ação 日本語 #tag " + strings.Repeat("x", 90)}
-	for _, line := range r.render(40, newTheme(nil, nil), true, []string{"ação"}) {
-		if w := ansi.StringWidth(line); w != 40 {
-			t.Errorf("width %d: %q", w, ansi.Strip(line))
+	m := memory.Memory{Content: memory.Content{Fact: "ação 日本語 #tag " + strings.Repeat("x", 90), Importance: memory.Critical}}
+	deleted := m
+	deleted.Deleted = true
+	for _, r := range []row{memoryRow(m), memoryRow(deleted), tagRow(memory.Tag{Name: strings.Repeat("t", 90), Memories: 12}, nil), {text: "short", right: strings.Repeat("r", 30)}} {
+		r.matched = []int{0, 1, 5, 60}
+		for _, width := range []int{20, 40, 80} {
+			if got := r.render(width, newTheme(nil, nil), true); ansi.StringWidth(got) != width {
+				t.Errorf("width %d, not %d: %q", ansi.StringWidth(got), width, ansi.Strip(got))
+			}
 		}
+	}
+}
+
+func TestPlainFact(t *testing.T) {
+	for fact, want := range map[string]string{
+		"Retry has a cap. #api #retry/cap": "Retry has a cap.",
+		"Ask #infra before a deploy":       "Ask infra before a deploy",
+		"#rules first. #a":                 "rules first.",
+		"#only #tags":                      "#only #tags",
+		"Issue #12 is open":                "Issue #12 is open",
+	} {
+		if got := plainFact(fact); got != want {
+			t.Errorf("%q: got %q, want %q", fact, got, want)
+		}
+	}
+}
+
+func TestFilter(t *testing.T) {
+	var entries []entry
+	for i, text := range []string{
+		"The daemon owns the database #mem1",
+		"Checkout tests need Docker #tests",
+		"Refunds need approval #checkout/refund",
+		"Uma decisão sobre o domínio",
+		"Nothing here\n\nAbout the checkout",
+	} {
+		fact, details := memory.Split(text)
+		entries = append(entries, newEntry(memory.Memory{ID: "aaaaa" + string(rune('0'+i)), Content: memory.Content{Fact: fact, Details: details}}))
+	}
+	for typed, want := range map[string]string{
+		"checkout":    "124", // in the fact or a tag, and then in the details
+		"chkt":        "124",
+		"heckou":      "124",
+		"CHKT refnd":  "2",
+		"decisao dom": "3",
+		"dmn":         "03",
+		"#check":      "2",
+		"#refund":     "2",
+		"#":           "",
+		"kht":         "",
+		"aaaaa1":      "1",
+	} {
+		got := ""
+		q := parseQuery(typed)
+		best := map[int]string{}
+		for i := range entries {
+			if score, _, ok := q.score(&entries[i]); ok {
+				best[score] += string(rune('0' + i))
+			}
+		}
+		for score := range 20 {
+			got += best[score]
+		}
+		if got != want {
+			t.Errorf("%q finds %q, want %q", typed, got, want)
+		}
+	}
+	_, matched, _ := parseQuery("chkt dock").score(&entries[1])
+	if want := []int{0, 1, 4, 7, 20, 21, 22, 23}; !slices.Equal(matched, want) {
+		t.Errorf("matched %v, want %v", matched, want)
+	}
+}
+
+// What agents write changes rows in their place, and never moves them.
+func TestListDoesNotMove(t *testing.T) {
+	m := func(id, fact string) entry {
+		return newEntry(memory.Memory{ID: id, Content: memory.Content{Fact: fact}})
+	}
+	texts := func(v *listView) string {
+		var all []string
+		for _, r := range v.rows.items {
+			text := r.text
+			if r.gone() {
+				text = "-" + text
+			}
+			all = append(all, text)
+		}
+		return strings.Join(all, " ")
+	}
+	v := newList(nil, "")
+	v.fresh = []entry{m("a", "a"), m("b", "b"), m("c", "c")}
+	v.merge()
+	v.fresh = []entry{m("d", "d"), m("c", "c2"), m("a", "a")}
+	v.merge()
+	if got := texts(v); got != "a -b c2" || v.news() != 1 {
+		t.Errorf("%q and %d new", got, v.news())
+	}
+	v.refresh()
+	if got := texts(v); got != "d c2 a" || v.news() != 0 {
+		t.Errorf("%q and %d new", got, v.news())
+	}
+	// What the person adds is there at once, and selected.
+	v.fresh, v.rows.want = append([]entry{m("e", "e")}, v.fresh...), "e"
+	v.merge()
+	if got := texts(v); got != "e d c2 a" || v.rows.current().id != "e" {
+		t.Errorf("%q, selected %s", got, v.rows.current().id)
+	}
+	v.deleted("e")
+	if got := texts(v); got != "-e d c2 a" || v.rows.current().id != "d" {
+		t.Errorf("%q, selected %s", got, v.rows.current().id)
 	}
 }
 
@@ -147,23 +248,6 @@ func TestDraftFields(t *testing.T) {
 		if got, err := change.Apply(c); err != nil || got != want {
 			t.Errorf("%q: got %+v, %v", text, got, err)
 		}
-	}
-}
-
-func TestRowsFitNarrowScreens(t *testing.T) {
-	for _, r := range []row{
-		{level: memory.Critical, left: "until 2029-01-01  yesterday", right: "changed while you were editing", body: "fact"},
-		{quiet: true, body: "#" + strings.Repeat("t", 90), right: "12"},
-	} {
-		for _, line := range r.render(20, newTheme(nil, nil), false, nil) {
-			if w := ansi.StringWidth(line); w != 20 {
-				t.Errorf("width %d: %q", w, ansi.Strip(line))
-			}
-		}
-	}
-	tag := row{quiet: true, body: "#" + strings.Repeat("t", 90), right: "12"}
-	if got := ansi.Strip(tag.render(40, newTheme(nil, nil), false, nil)[0]); !strings.HasSuffix(got, "…  12  ") {
-		t.Errorf("the count is out of sight: %q", got)
 	}
 }
 
