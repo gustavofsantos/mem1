@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,7 +15,7 @@ import (
 	"github.com/gustavofsantos/mem1/internal/api"
 	"github.com/gustavofsantos/mem1/internal/client"
 	"github.com/gustavofsantos/mem1/internal/daemon"
-	"github.com/gustavofsantos/mem1/internal/post"
+	"github.com/gustavofsantos/mem1/internal/memory"
 	"github.com/gustavofsantos/mem1/internal/tui"
 )
 
@@ -45,8 +46,7 @@ func run(args []string) error {
 	}
 	if len(args) == 0 {
 		if harness() != "" || !isTerminal(os.Stdin) || !isTerminal(os.Stdout) {
-			fmt.Print(guide)
-			return nil
+			return printGuide(dir)
 		}
 		c, err := client.Connect(dir)
 		if err != nil {
@@ -58,8 +58,7 @@ func run(args []string) error {
 	verb, args := args[0], args[1:]
 	switch verb {
 	case "guide", "help", "-h", "--help":
-		fmt.Print(guide)
-		return nil
+		return printGuide(dir)
 	case "daemon": // started by the client; people and agents never need it
 		return daemon.Run(dir, daemon.IdleTimeout)
 	}
@@ -83,31 +82,22 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		posts, err := c.Add(author(), text)
+		m, err := c.Add(author(), text)
 		if err != nil {
 			return err
 		}
-		fmt.Println(posts[0].ID)
-		return nil
-	},
-	"reply": func(dir string, args []string) error {
-		id, text, err := idAndText("reply", args)
-		if err != nil {
-			return err
-		}
-		c, err := client.Connect(dir)
-		if err != nil {
-			return err
-		}
-		posts, err := c.Reply(id, author(), text)
-		if err != nil {
-			return explain(err, id)
-		}
-		fmt.Println(posts[0].ID)
+		fmt.Println(m.ID)
 		return nil
 	},
 	"edit": func(dir string, args []string) error {
-		id, text, err := idAndText("edit", args)
+		if len(args) != 1 {
+			return stdinUsage("edit k3f9x2")
+		}
+		id, err := oneID("edit", args)
+		if err != nil {
+			return err
+		}
+		text, err := readText("edit " + id)
 		if err != nil {
 			return err
 		}
@@ -145,11 +135,11 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
-		thread, err := c.Thread(id)
+		m, err := c.Get(id)
 		if err != nil {
 			return explain(err, id)
 		}
-		printThread(os.Stdout, thread)
+		printMemory(os.Stdout, m)
 		return nil
 	},
 	"find": func(dir string, args []string) error {
@@ -161,21 +151,60 @@ var commands = map[string]func(dir string, args []string) error{
 		if err != nil {
 			return err
 		}
+		notices, err := c.Notices()
+		if err != nil {
+			return err
+		}
+		out := &printer{w: os.Stdout, today: memory.Day(time.Now())}
+		out.section("IMPORTANT", notices.Important)
 		if query == "#" {
 			tags, err := c.Tags()
 			if err != nil {
 				return err
 			}
-			printTags(os.Stdout, tags)
+			out.tags(tags)
 			return nil
 		}
-		results, err := c.Find(query, maxResults)
+		// One more than shown tells whether there are others.
+		found, err := c.Find(query, maxResults+len(notices.Important)+len(notices.Dates)+1)
 		if err != nil {
 			return err
 		}
-		printResults(os.Stdout, query, results)
+		any := len(found) > 0
+		title := "RESULTS"
+		if query == "" {
+			title = "LATEST"
+			out.section("DATES", notices.Dates)
+		}
+		found = slices.DeleteFunc(found, out.printed)
+		out.section(title, found[:min(len(found), maxResults)])
+		switch {
+		case !any && query == "":
+			out.note("Nothing here yet. Save the first memory with: mem1 add")
+		case !any:
+			out.note(`Nothing found. See the tags in use with: mem1 find "#"`)
+		case len(found) > maxResults:
+			out.note("There are more. Add words or a #tag to narrow it down.")
+		}
 		return nil
 	},
+}
+
+// printGuide prints the manual and what an agent must know today.
+func printGuide(dir string) error {
+	fmt.Print(guide)
+	c, err := client.Connect(dir)
+	if err != nil {
+		return err
+	}
+	notices, err := c.Notices()
+	if err != nil {
+		return err
+	}
+	out := &printer{w: os.Stdout, today: memory.Day(time.Now()), started: true}
+	out.section("IMPORTANT", notices.Important)
+	out.section("DATES", notices.Dates)
+	return nil
 }
 
 func oneID(verb string, args []string) (string, error) {
@@ -184,17 +213,6 @@ func oneID(verb string, args []string) (string, error) {
 	}
 	// Agents copy ids along with the marks around them.
 	return strings.ToLower(strings.Trim(args[0], "![]")), nil
-}
-
-func idAndText(verb string, args []string) (id, text string, err error) {
-	if len(args) != 1 {
-		return "", "", stdinUsage(verb + " k3f9x2")
-	}
-	if id, err = oneID(verb, args); err != nil {
-		return "", "", err
-	}
-	text, err = readText(verb + " " + id)
-	return id, text, err
 }
 
 func readText(command string) (string, error) {
@@ -214,80 +232,77 @@ func readText(command string) (string, error) {
 // stdinUsage explains the only way to pass text. As an argument, the shell
 // would run anything between backticks before mem1 could see it.
 func stdinUsage(command string) error {
-	return fmt.Errorf("the text comes from stdin:\n\nmem1 %s <<'EOF'\nOne idea, up to %d characters. #tag\nEOF", command, post.MaxChars)
+	return fmt.Errorf("the text comes from stdin:\n\nmem1 %s <<'EOF'\nThe fact, in one sentence. #tag\n\nDetails, if needed.\nEOF", command)
 }
 
 func explain(err error, id string) error {
 	var failure *api.Error
-	if errors.As(err, &failure) && failure.Message == "post not found" {
-		return fmt.Errorf("no post has the id %q. Search with: mem1 find", id)
+	if errors.As(err, &failure) && failure.Message == "memory not found" {
+		return fmt.Errorf("no memory has the id %q. Search with: mem1 find", id)
 	}
 	return err
 }
 
-func printThread(w io.Writer, t post.Thread) {
-	for i, p := range t.Posts {
-		if i > 0 {
-			fmt.Fprintln(w)
-		}
-		printPost(w, "", p, fmt.Sprintf("%d/%d", i+1, len(t.Posts)))
-		for _, ref := range post.Refs(p.Body) {
-			if !ref.Quote {
-				continue
-			}
-			for _, q := range t.Quoted[ref.ID] {
-				fmt.Fprintln(w)
-				printPost(w, "> ", q, "")
-			}
-		}
+func printMemory(w io.Writer, m memory.Full) {
+	head := []string{m.ID, fmt.Sprintf("revision %d", m.Revision), m.RevisedAt.Local().Format(time.DateOnly), m.Author}
+	if label := m.When.Label(memory.Day(time.Now())); label != "" {
+		head = append(head, label)
 	}
+	// The text is exactly what edit takes, so that nothing is lost.
+	fmt.Fprintf(w, "%s\n\n%s\n", strings.Join(head, " · "), m.Content)
+	(&printer{w: w, today: memory.Day(time.Now()), started: true}).section("REFERENCES", m.Refs)
 }
 
-func printResults(w io.Writer, query string, results []post.Result) {
-	if len(results) == 0 {
-		if query == "" {
-			fmt.Fprintln(w, "Nothing here yet. Write the first post with: mem1 add")
-			return
-		}
-		fmt.Fprintln(w, `Nothing found. See the tags in use with: mem1 find "#"`)
+// printer writes sections of facts, each memory at most once.
+type printer struct {
+	w       io.Writer
+	today   time.Time
+	started bool
+	ids     []string
+}
+
+func (p *printer) printed(m memory.Memory) bool { return slices.Contains(p.ids, m.ID) }
+
+func (p *printer) section(title string, memories []memory.Memory) {
+	if len(memories) == 0 {
 		return
 	}
-	for i, r := range results {
-		if i > 0 {
-			fmt.Fprintln(w)
+	p.note(title)
+	for _, m := range memories {
+		p.ids = append(p.ids, m.ID)
+		line := []string{m.ID}
+		if label := m.When.Label(p.today); label != "" {
+			line = append(line, label)
 		}
-		note := ""
-		if r.Posts > 1 {
-			note = fmt.Sprintf("%d posts", r.Posts)
+		if m.Deleted {
+			line = append(line, "deleted")
 		}
-		printPost(w, "", r.Root, note)
-		if r.Match != nil {
-			printPost(w, "  ", *r.Match, "")
+		fact := m.Fact
+		if m.Details != "" {
+			fact += " [more]"
 		}
-	}
-	if len(results) == maxResults {
-		fmt.Fprintf(w, "\nOnly the first %d threads are shown. Add words or a #tag to narrow it down.\n", maxResults)
+		fmt.Fprintln(p.w, strings.Join(append(line, fact), " · "))
 	}
 }
 
-func printPost(w io.Writer, indent string, p post.Post, note string) {
-	head := []string{p.ID, p.CreatedAt.Local().Format(time.DateOnly), p.Author}
-	if note != "" {
-		head = append(head, note)
-	}
-	fmt.Fprintf(w, "%s%s\n", indent, strings.Join(head, " · "))
-	for line := range strings.SplitSeq(p.Body, "\n") {
-		fmt.Fprintf(w, "%s%s\n", indent, line)
-	}
-}
-
-func printTags(w io.Writer, tags []post.Tag) {
+func (p *printer) tags(tags []memory.Tag) {
 	if len(tags) == 0 {
-		fmt.Fprintln(w, "No tags yet. Write #tag or #tag/subtag in a post.")
+		p.note("No tags yet. Write #tag or #tag/subtag in a memory.")
+		return
 	}
+	p.note("TAGS")
 	for _, t := range tags {
-		fmt.Fprintf(w, "#%s %d\n", t.Name, t.Threads)
+		fmt.Fprintf(p.w, "#%s %d\n", t.Name, t.Memories)
 	}
+}
+
+// note writes a line after an empty one, unless it is the first.
+func (p *printer) note(text string) {
+	if p.started {
+		fmt.Fprintln(p.w)
+	}
+	p.started = true
+	fmt.Fprintln(p.w, text)
 }
 
 // author names who is writing. It is a hint, not proof.
@@ -296,7 +311,7 @@ func author() string {
 		return name
 	}
 	if isTerminal(os.Stdout) || isTerminal(os.Stderr) {
-		return post.Me
+		return memory.Me
 	}
 	return "agent"
 }

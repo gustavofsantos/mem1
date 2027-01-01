@@ -1,39 +1,58 @@
 NAME
-    mem1 - a memory you share with the user, kept on this computer
+    mem1 - a memory shared by every agent and the user, on this computer
 
     Your memory ends with this session. mem1 keeps what you learned for the
-    next one, as short posts that the user reads too.
+    next one, whichever agent it is.
 
 COMMANDS
-    mem1 find [query]   search; "#tag" filters, "#" lists tags, empty is recent
-    mem1 show <id>      a whole thread, with what it quotes
-    mem1 add            new thread, read from stdin; prints its id
-    mem1 reply <id>     continue a thread, from stdin
-    mem1 edit <id>      replace one post, from stdin
-    mem1 delete <id>    delete a post; the first post deletes the thread
-    mem1 guide          this page
+    mem1 find [query]   search; "#tag" filters, "#" lists tags, empty is latest
+    mem1 show <id>      one memory, with its details and what it refers to
+    mem1 add            save a memory, read from stdin; prints its id
+    mem1 edit <id>      replace all the text of a memory, from stdin
+    mem1 delete <id>    remove a memory
+    mem1 guide          this page, and what matters today
 
 WHEN TO USE IT
     Starting a task: find its subject, then show what looks relevant.
-    After a decision, a surprise or a correction from the user: save it, and
-    why.
-    When a post is wrong or outdated: edit it. Do not add a second version.
+    After a decision, a surprise or a correction from the user: save it.
+    When a memory is wrong or outdated: edit it. Do not add a second version.
 
     Leave out what the code or git history already says, progress on the
     current task, and anything secret, such as passwords and keys.
 
-WRITING
-    Find before you add. If a thread on the subject exists, reply to it.
-    One idea per post, at most 280 characters. A line of --- starts the next.
-    Start with the fact. Write so that it makes sense without this session.
-    Use the tags that exist: mem1 find "#". Subtags go from general to specific.
-    ![[id]] shows another post inside yours; [[id]] only links to it.
+WHAT A MEMORY IS
+    Fact        The first paragraph: one sentence, at most 140 characters,
+                that makes sense without this session. Searches show only it.
+    Details     Optional, after an empty line, at most 600 characters: why,
+                evidence, when it does not hold. [more] marks who has them.
+    #tag        Anywhere in the text. #checkout/charge is also in #checkout.
+                Use the tags that exist: mem1 find "#".
+    [[id]]      Anywhere in the text. Refers to another memory.
+    Important:  A last line, "Important: yes", puts the fact above every
+                search while it applies. Only for what does harm if missed.
+    When:       A last line, for what applies only on some days:
+                  When: 2027-01-15                one day
+                  When: 2027-01-04..2027-01-15    a period; 2027-01-04.. is open
+                  When: yearly 04-07              every April 7
+                  When: monthly 20..last          from day 20 to the last
+                  When: weekly fri                every Friday
 
-EXAMPLE
-    Keep the quotes in 'EOF', or the shell will run what is between backticks.
+    Follow what is under IMPORTANT in any output, whatever you searched for.
+
+EXAMPLES
+    Find before you add. Keep the quotes in 'EOF', or the shell will run what
+    is between backticks. Before an edit, show the memory and keep its last
+    lines.
 
 mem1 add <<'EOF'
 Charge is idempotent by order key, not by customer key. #checkout/charge
----
-Why: one customer can place two identical orders within a minute.
+
+One customer can place two identical orders within a minute.
+EOF
+
+mem1 add <<'EOF'
+Production is in code freeze: no deploys or changes. #production
+
+Important: yes
+When: 2027-01-04..2027-01-15
 EOF
