@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -668,8 +669,8 @@ func (s *Store) Tags() ([]memory.Tag, error) {
 }
 
 // Find returns up to limit memories that match query. Tags in the query are
-// filters that include their subtags; any word may match. With words, the
-// most important and then the most relevant come first; without, the latest.
+// filters that include their subtags; any word may match. With words, the most
+// relevant come first, and importance adds to it; without, the latest.
 func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
 	if err := memory.CheckQuery(text); err != nil {
 		return nil, err
@@ -685,10 +686,13 @@ func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
 		return []memory.Memory{}, nil // only punctuation, which is not indexed
 	}
 	if match != "" {
-		// What ended is no longer important. A word in the fact says more
-		// about a memory than one in the details.
+		// bm25 is lower for a better match. Importance multiplies it: if it came
+		// first, a few important memories that share one common word with the
+		// query would hide the one that answers it. What ended is no longer
+		// important. A word in the fact says more about a memory than one in the
+		// details.
 		where = "JOIN search ON search.rowid = latest.seq " + where + ` AND search MATCH ?
-			ORDER BY CASE WHEN valid_until < ? THEN 0 ELSE importance END DESC, bm25(search, 2, 1), latest.seq DESC`
+			ORDER BY bm25(search, 2, 1) * (1 + 0.5 * CASE WHEN valid_until < ? THEN 0 ELSE importance END), latest.seq DESC`
 		args = append(args, match, memory.Today())
 	} else {
 		where += " ORDER BY created_at DESC, r_seq DESC"
@@ -699,19 +703,69 @@ func (s *Store) Find(text string, limit int) ([]memory.Memory, error) {
 // matchExpr builds an FTS5 query where any word may match. Longer words also
 // match as prefixes, so "daemon" finds "daemons". It is empty if no word has a
 // letter or a number: the comma of "#tag, " is not a word to look for.
-func matchExpr(words string) string {
+func matchExpr(text string) string {
 	var terms []string
-	for w := range strings.FieldsSeq(words) {
-		if !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) }) {
-			continue
-		}
-		term := `"` + strings.ReplaceAll(w, `"`, `""`) + `"`
+	for _, w := range queryWords(text) {
+		term := `"` + w + `"`
 		if utf8.RuneCountInString(w) >= 4 {
 			term += "*"
 		}
 		terms = append(terms, term)
 	}
 	return strings.Join(terms, " OR ")
+}
+
+// camelParts finds the words in chargeOnce or HTTPServer.
+var camelParts = regexp.MustCompile(`[A-Z]+[a-z]*|[a-z]+|[0-9]+`)
+
+// queryWords returns the distinct words of text, in lower case. They are split
+// where the index splits them, since FTS5 would look for store/store.go as
+// three words in a row. A name in camel case, which the index keeps whole, also
+// gives its parts.
+func queryWords(text string) []string {
+	var words []string
+	add := func(w string) {
+		if w = strings.ToLower(w); !slices.Contains(words, w) {
+			words = append(words, w)
+		}
+	}
+	whole := strings.FieldsFunc(text, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && !unicode.IsMark(r)
+	})
+	// What is only marks, such as a loose accent, is not a word.
+	whole = slices.DeleteFunc(whole, func(w string) bool {
+		return !strings.ContainsFunc(w, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsNumber(r) })
+	})
+	for _, w := range whole {
+		add(w)
+	}
+	for _, w := range whole {
+		if strings.ContainsFunc(w, func(r rune) bool { return r >= utf8.RuneSelf }) {
+			continue // the parts of an accented word would be pieces of it
+		}
+		if parts := splitCamel(w); len(parts) > 1 {
+			for _, part := range parts {
+				if len(part) > 1 {
+					add(part)
+				}
+			}
+		}
+	}
+	return words
+}
+
+// splitCamel splits HTTPServer2 into HTTP, Server and 2.
+func splitCamel(w string) []string {
+	var parts []string
+	for _, part := range camelParts.FindAllString(w, -1) {
+		// The last capital of a run begins the next word.
+		if i := strings.IndexFunc(part, unicode.IsLower); i > 1 {
+			parts = append(parts, part[:i-1], part[i-1:])
+		} else {
+			parts = append(parts, part)
+		}
+	}
+	return parts
 }
 
 const columns = `latest.seq, id, latest.fact, latest.details, importance,

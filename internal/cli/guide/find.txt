@@ -4,6 +4,8 @@ NAME
 QUERY
     m1 find "retry charge"    any of the words may match; a memory that has
                               more of them tends to come first
+    m1 find "ui/gtk.go"       paths and names in code are split into words,
+                              and chargeOnce also finds "charge"
     m1 find "#checkout"       only this tag and its subtags
     m1 find "#checkout retry" both
     m1 find "#"               the tags in use

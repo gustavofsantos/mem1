@@ -122,8 +122,9 @@ EOF
 - **Tags**: `#checkout/charge` is also found as `#checkout`.
 - **References**: `--ref k3f9x2` refers to another memory; `m1 show` prints its
   current fact. Repeat it for each one.
-- **Importance**: `normal`, `high` (first in the searches it matches) or
-  `critical` (on top of every search while it applies, at most 5 at a time).
+- **Importance**: `normal`, `high` (before others that match a search about as
+  well) or `critical` (on top of every search while it applies, at most 5 at a
+  time).
 - **Validity**: `--from` and `--until` are ISO 8601 dates, both included.
   `--rrule` is a recurrence rule of iCalendar (RFC 5545), for what repeats:
   `FREQ=MONTHLY;BYMONTHDAY=12`.

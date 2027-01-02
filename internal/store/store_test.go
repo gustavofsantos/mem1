@@ -412,6 +412,23 @@ func TestTags(t *testing.T) {
 		{Name: "checkout/refund", Memories: 1}, {Name: "checkout-old", Memories: 1}, {Name: "infra", Memories: 1}})
 }
 
+func TestQueryWords(t *testing.T) {
+	for query, want := range map[string]string{
+		"ui/gtk: fix it":         "ui gtk fix it",
+		"snake_case, CAPS_LOCK":  "snake case caps lock",
+		"chargeOnce HTTPServer2": "chargeonce httpserver2 charge once http server",
+		"Charge charge":          "charge",
+		"migração iOSÁrea":       "migração iosárea",
+		"#tag -- ***":            "tag",
+		"\u0301 é":               "é",
+		"":                       "",
+	} {
+		if got := strings.Join(queryWords(query), " "); got != want {
+			t.Errorf("queryWords(%q) = %q, want %q", query, got, want)
+		}
+	}
+}
+
 func TestFind(t *testing.T) {
 	s := open(t)
 	daemon := add(t, s, "The daemon owns the database #mem1\n\nWhy: migrações in one place #decisão")
@@ -425,7 +442,7 @@ func TestFind(t *testing.T) {
 		want        []string
 	}{
 		{"latest first", "", []string{over, rule, deploy, daemon}},
-		{"important, then the fact, then details", "#rules #mem1 daemon", nil},
+		{"all tags must match, whatever the words", "#rules #mem1 daemon", nil},
 		{"accents are optional", "migracoes", []string{daemon}},
 		{"prefix", "deploy", []string{deploy}},
 		{"any word", "what happens on friday", []string{deploy}},
@@ -437,12 +454,28 @@ func TestFind(t *testing.T) {
 		{"FTS syntax is plain text", `NEAR( "x AND body:* -`, nil},
 		{"punctuation only", "--- ****", nil},
 		{"nothing", "missing", nil},
+		{"each part of a path", "pages/friday.go: stop_here", []string{deploy}},
+		{"parts of a name in code", "onFriday", []string{deploy}},
 	}
-	got := find(t, s, "daemon")
-	equal(t, []string{got[0], got[len(got)-1]}, []string{rule, deploy}) // high first, details last, ended is normal
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) { equal(t, find(t, s, tt.query), tt.want) })
 	}
+}
+
+func TestFindOrder(t *testing.T) {
+	s := open(t)
+	for i := range 30 { // words are worth more when few memories have them
+		add(t, s, fmt.Sprintf("something else, number %d", i))
+	}
+	details := add(t, s, "a short fact\n\nIt is about the gateway.")
+	ended := add(t, s, "the gateway was slow", "importance=critical", "until="+in(-1))
+	normal := add(t, s, "the gateway is slow")
+	high := add(t, s, "the gateway is fast", "importance=high")
+	// A better match is worth more than importance.
+	answer := add(t, s, "the gateway retries a charge with the same key")
+
+	equal(t, find(t, s, "gateway"), []string{high, normal, ended, answer, details})
+	equal(t, find(t, s, "gateway retries charge key")[:2], []string{answer, high})
 }
 
 func TestReopenKeepsDataAndRefusesOtherSchemas(t *testing.T) {

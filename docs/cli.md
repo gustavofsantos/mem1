@@ -91,6 +91,9 @@ then the fact.
 - **`disputed: wrong`** or **`disputed: outdated`** means that someone found a
   problem in the memory. See why with `m1 show`.
 
+Paths and names in code are split into words: `ui/gtk.go` looks for "ui", "gtk"
+and "go", and `chargeOnce` also finds "charge".
+
 More words find more memories, because one of them is enough. In the interface it
 is the opposite: the filter shows only memories that match every word.
 
@@ -166,7 +169,7 @@ EOF
 | Importance | Use it when | What it does |
 | --- | --- | --- |
 | `normal` | most of the time | It is the default. |
-| `high` | it weighs on decisions about its subject | It comes first in the searches that find it. |
+| `high` | it weighs on decisions about its subject | It comes before others that match a search about as well. |
 | `critical` | ignoring it does harm | On the days it applies, it is on top of every search. At most 5 can apply on the same day. |
 
 ### Set the days
