@@ -41,7 +41,7 @@ type Importance int
 // Each level changes where a memory appears.
 const (
 	Normal   Importance = iota // found by relevance
-	High                       // before normal ones in the searches it matches
+	High                       // before normal ones that match a search about as well
 	Critical                   // on top of every search, while it applies
 )
 

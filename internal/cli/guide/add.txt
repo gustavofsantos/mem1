@@ -17,8 +17,8 @@ TEXT
 OPTIONS
     --importance <level>
         normal      the default
-        high        weighs on decisions about its subject; comes first in the
-                    searches it matches
+        high        weighs on decisions about its subject; comes before
+                    others that match a search about as well
         critical    ignoring it does harm; on top of every search while it
                     applies, at most 5 at the same time
     --from <date>, --until <date>, --rrule <rule>
