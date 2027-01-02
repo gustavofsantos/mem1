@@ -26,12 +26,21 @@ the file already has `hooks` or `permissions`, add these entries to them.
 }
 ```
 
+Add this line to `~/.claude/CLAUDE.md`, which Claude reads in every project:
+
+```
+Search m1 for the subject of each message before you decide, if a past decision could matter.
+```
+
 Start a new session, and type `/hooks` to see that both hooks are there.
 
 ## What each part does
 
 - **`SessionStart`** shows `m1 guide` to Claude when a session starts, and again
   after `/clear` or when the conversation is compacted.
+- **The line in `CLAUDE.md`** makes Claude search during the session. With only
+  the guide, it may never do so. Claude then also searches for some messages that
+  need no memory. If that is too much, delete the line.
 - **`PostToolUse`** reminds Claude, after each `git commit` that works, to save
   what it learned. By then the guide may be far back in the conversation, and
   what Claude discovered is still fresh. It also reminds Claude to give
