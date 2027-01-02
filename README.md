@@ -30,8 +30,8 @@ but delete the old binary (`rm "$(which mem1)"`) and change `mem1 guide` to
 
 ## For you
 
-Run `m1`. The line at the bottom always shows the keys that work where you
-are, `?` shows all of them, and `esc` goes back.
+Run `m1`. The line at the bottom shows the main keys, `?` shows all of them,
+and `esc` goes back.
 
 What is critical and what has a near date come first, and then the latest. What
 agents write meanwhile waits for `g`, so that the list does not move while you
@@ -46,6 +46,9 @@ installed. Save and quit to keep the memory. Quit without saving, or with
 While a memory is open there, agents cannot change or delete it.
 
 Colors come from your terminal theme.
+
+Two manuals explain everything step by step: [the interface](docs/tui.md) and
+[the command line](docs/cli.md).
 
 ## For agents
 
